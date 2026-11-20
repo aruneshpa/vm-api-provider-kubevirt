@@ -136,6 +136,10 @@ func observe(in observeInput) observation {
 		printable == kubevirtv1.VirtualMachineStatusDataVolumeError):
 		return set(off, f, reasonStorageNotReady, fmt.Sprintf("KubeVirt reports %s", printable))
 
+	case vmi != nil && vmi.DeletionTimestamp != nil && !isFinal(vmi):
+		// The VMI is being torn down: the guest runs until it is gone.
+		return set(on, f, reasonStopping, "shutting down")
+
 	case isPaused && paused.Reason == pausedIOError:
 		return set(susp, f, reasonPausedIOError, "the guest was paused by an I/O error: "+paused.Message)
 

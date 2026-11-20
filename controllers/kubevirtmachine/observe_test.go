@@ -79,6 +79,8 @@ func TestObserveTable(t *testing.T) {
 			"Suspended", "False", reasonResuming},
 		{"Soft power-off withheld", observeInput{Desired: vmapi.PowerStateOff, SoftRefused: true, VM: vmWith(kubevirtv1.VirtualMachineStatusRunning),
 			BootDiskReady: true, VMI: vmiIn(kubevirtv1.Running, readyTrue)}, "PoweredOn", "True", reasonRunning},
+		{"VMI terminating", observeInput{Desired: vmapi.PowerStateOff, VM: vmWith(kubevirtv1.VirtualMachineStatusStopping),
+			BootDiskReady: true, FirstBooted: true, VMI: terminating()}, "PoweredOn", "False", reasonStopping},
 		{"stopping", observeInput{Desired: vmapi.PowerStateOff, VM: vmWith(kubevirtv1.VirtualMachineStatusStopping),
 			BootDiskReady: true, VMI: vmiIn(kubevirtv1.Running, readyTrue)}, "PoweredOn", "False", reasonStopping},
 		{"running", observeInput{Desired: vmapi.PowerStateOn, VM: vmWith(kubevirtv1.VirtualMachineStatusRunning),
@@ -117,6 +119,12 @@ func TestObserveTable(t *testing.T) {
 	}
 }
 
+func terminating() *kubevirtv1.VirtualMachineInstance {
+	vmi := vmiIn(kubevirtv1.Running, readyTrue)
+	vmi.DeletionTimestamp = &metav1.Time{}
+	return vmi
+}
+
 func TestSyncFailureIsReported(t *testing.T) {
 	c := cond(kubevirtv1.VirtualMachineInstanceSynchronized, corev1.ConditionFalse, "Synchronizing")
 	c.Message = "unsupported configuration: QEMU does not support TPM model tpm-crb"
@@ -152,7 +160,7 @@ func TestUpToDatePrecedence(t *testing.T) {
 	is.add(reasonUnsupportedByProvider, "spot")
 	is.add(reasonRequiresPowerOff, "restart")
 	c := upToDateCondition(is)
-	if c.Reason != string(reasonUnsupportedByProvider) || c.Message != "spot (and 2 more)" {
+	if c.Reason != string(reasonUnsupportedByProvider) || c.Message != "spot; restart; growing" {
 		t.Fatalf("got %s %q", c.Reason, c.Message)
 	}
 	if c := upToDateCondition(nil); c.Status != metav1.ConditionTrue || c.Reason != string(reasonApplied) {

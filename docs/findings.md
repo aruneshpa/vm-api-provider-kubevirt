@@ -117,3 +117,20 @@ The e2e harness gets around this with a supported KubeVirt mechanism, scoped to 
 - Machines opt in through the new KubeVirt-only field `KubeVirtMachine.spec.templateAnnotations`.
 
 Production clusters with KVM need none of this.
+
+## F19. A condition message must not hide gaps behind a count
+
+The first full e2e run showed that "first item (and N more)", as the AWS provider writes it, hid exactly the gap the test was looking for: "the storage class does not allow expansion" sat behind the FQDN note. `UpToDate` now lists every issue, most important first, separated by `; ` and capped at 2000 characters. The same run also showed a VMI being torn down reporting `Unknown`; it now reports `PoweredOn/Stopping`.
+
+## Real-run result
+
+On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s:
+
+- Ready with addresses
+- guest configuration over SSH
+- bridge reachability
+- suspend and resume
+- graceful power off and on
+- reported growth limit
+- hard power off
+- deletion with retention

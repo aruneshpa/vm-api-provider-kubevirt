@@ -248,8 +248,8 @@ func TestCompleteVirtualMachine(t *testing.T) {
 			// Exactly the one honest gap of this sample: user-data is
 			// supplied, so the FQDN's domain is not written for the user.
 			g.Expect(up.Reason).To(Equal("UnsupportedByProvider"), up.Message)
-			g.Expect(up.Message).To(HavePrefix("spec.network.hostName domain is not applied"))
-			g.Expect(up.Message).ToNot(ContainSubstring("more)"))
+			g.Expect(up.Message).To(Equal("spec.network.hostName domain is not applied: bootstrap user-data " +
+				"is supplied, so the provider does not write cloud-config; set fqdn in your user-data"), "exactly one gap")
 		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 	})
 

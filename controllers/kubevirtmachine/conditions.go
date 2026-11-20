@@ -6,6 +6,7 @@ package kubevirtmachine
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -122,8 +123,12 @@ func (is issues) blockingIssue() (issue, bool) {
 	return issue{}, false
 }
 
-// upToDateCondition summarizes issues by precedence: the first issue of the
-// most important reason, followed by how many more there are.
+// maxMessage bounds a condition message.
+const maxMessage = 2000
+
+// upToDateCondition summarizes issues by precedence. The reason is the most
+// important one; the message lists every issue, most important first, so no
+// gap hides behind a count on the portable object.
 func upToDateCondition(is issues) metav1.Condition {
 	if len(is) == 0 {
 		return metav1.Condition{
@@ -144,9 +149,23 @@ func upToDateCondition(is issues) metav1.Condition {
 			break
 		}
 	}
-	msg := first.Message
-	if len(is) > 1 {
-		msg = fmt.Sprintf("%s (and %d more)", msg, len(is)-1)
+	ordered := []string{first.Message}
+	seen := map[string]bool{first.Message: true}
+	for _, r := range append(upToDatePrecedence, reasonProviderError) {
+		for _, i := range is {
+			if i.Reason == r && !seen[i.Message] {
+				ordered, seen[i.Message] = append(ordered, i.Message), true
+			}
+		}
+	}
+	for _, i := range is {
+		if !seen[i.Message] {
+			ordered, seen[i.Message] = append(ordered, i.Message), true
+		}
+	}
+	msg := strings.Join(ordered, "; ")
+	if len(msg) > maxMessage {
+		msg = msg[:maxMessage-3] + "..."
 	}
 	return metav1.Condition{
 		Type: condUpToDate, Status: metav1.ConditionFalse,
