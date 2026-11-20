@@ -1,0 +1,52 @@
+# The golden image lives in its own namespace and is cloned into tenant
+# namespaces. The provider is allowed to clone from here only because it runs
+# with --image-source-namespaces=golden-images and holds datavolumes/source in
+# this namespace -- the confused-deputy guard of the spec, exercised for real.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: golden-images
+---
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  name: fedora
+  namespace: golden-images
+  annotations:
+    cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+spec:
+  source:
+    registry:
+      url: GUEST_IMAGE
+      certConfigMap: CERT_CONFIGMAP
+      platform:
+        architecture: GUEST_ARCH
+  storage:
+    storageClassName: standard
+    resources:
+      requests:
+        storage: GUEST_IMAGE_SIZE
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: clone-source
+  namespace: golden-images
+rules:
+  - apiGroups: [cdi.kubevirt.io]
+    resources: [datavolumes/source]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vm-api-provider-kubevirt-clone-source
+  namespace: golden-images
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: clone-source
+subjects:
+  - kind: ServiceAccount
+    name: vm-api-provider-kubevirt
+    namespace: vm-api-provider-kubevirt-system

@@ -1,0 +1,12 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vm-api-provider-kubevirt
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: vm-api-provider-kubevirt
+subjects:
+  - kind: ServiceAccount
+    name: vm-api-provider-kubevirt
+    namespace: vm-api-provider-kubevirt-system

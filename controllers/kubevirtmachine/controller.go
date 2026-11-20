@@ -298,15 +298,11 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 			Attach:         disks.Attach,
 			Firmware:       fw,
 		})
-		if err := r.powerBeforeApply(ctx, in, m, vmi); err != nil {
-			return ctrl.Result{}, err
-		}
+		r.powerBeforeApply(ctx, in, m, vmi)
 		if err := r.applyVM(ctx, m, desired, vm == nil, &is); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.powerAfterApply(ctx, in, m, vmi); err != nil {
-			return ctrl.Result{}, err
-		}
+		r.powerAfterApply(ctx, in, m, vmi)
 		if vm == nil {
 			// Re-read so this pass observes what was just created.
 			fresh := &kubevirtv1.VirtualMachine{}
@@ -573,28 +569,27 @@ func pausedBy(vmi *kubevirtv1.VirtualMachineInstance) (bool, string) {
 // stop first, and the guard would then skip the hard one), and unpausing a
 // user-paused guest so a graceful shutdown can reach it. Every call is
 // decided from observed state alone, so a lost status write never repeats it.
-func (r *Reconciler) powerBeforeApply(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine, vmi *kubevirtv1.VirtualMachineInstance) error {
+func (r *Reconciler) powerBeforeApply(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine, vmi *kubevirtv1.VirtualMachineInstance) {
 	if vmi == nil || in.PowerState != vmapi.PowerStateOff || in.SoftRefused || r.gate(m) {
-		return nil
+		return
 	}
 	if in.PowerOffMode == vmapi.PowerOpModeHard && vmiActive(vmi) &&
 		(vmi.Spec.TerminationGracePeriodSeconds == nil || *vmi.Spec.TerminationGracePeriodSeconds != 0) {
 		err := r.KubeVirt.Stop(ctx, m.Namespace, in.VMName, 0)
 		r.recordOp(m, "hard stop", ignoreConflict(err))
-		return nil
+		return
 	}
 	if paused, why := pausedBy(vmi); paused && why == pausedByUser && in.PowerOffMode != vmapi.PowerOpModeHard {
 		err := r.KubeVirt.Unpause(ctx, m.Namespace, in.VMName)
 		r.recordOp(m, "unpause before shutdown", ignoreConflict(err))
 	}
-	return nil
 }
 
 // powerAfterApply pauses or unpauses. Only a user pause is ever undone: an
 // I/O-error pause or a migration pause belongs to KubeVirt.
-func (r *Reconciler) powerAfterApply(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine, vmi *kubevirtv1.VirtualMachineInstance) error {
+func (r *Reconciler) powerAfterApply(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine, vmi *kubevirtv1.VirtualMachineInstance) {
 	if vmi == nil || vmi.DeletionTimestamp != nil || vmi.Status.Phase != kubevirtv1.Running || r.gate(m) {
-		return nil
+		return
 	}
 	paused, why := pausedBy(vmi)
 	switch {
@@ -603,7 +598,6 @@ func (r *Reconciler) powerAfterApply(ctx context.Context, in *intent, m *kvmv1.K
 	case in.PowerState == vmapi.PowerStateOn && paused && why == pausedByUser:
 		r.recordOp(m, "unpause", ignoreConflict(r.KubeVirt.Unpause(ctx, m.Namespace, in.VMName)))
 	}
-	return nil
 }
 
 // ignoreConflict treats "already in that state" answers as success.
@@ -621,7 +615,6 @@ func ignoreConflict(err error) error {
 // setStatus writes the contract fields and both conditions.
 func (r *Reconciler) setStatus(m *kvmv1.KubeVirtMachine, in *intent, vm *kubevirtv1.VirtualMachine,
 	vmi *kubevirtv1.VirtualMachineInstance, disks *diskResult, is issues) {
-
 	o := observe(observeInput{
 		Desired:         in.PowerState,
 		SoftRefused:     in.SoftRefused,

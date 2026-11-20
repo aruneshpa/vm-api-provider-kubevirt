@@ -1,0 +1,81 @@
+# vm-api-provider-kubevirt
+
+A [VM API](https://github.com/vm-api/vm-api) infrastructure provider for
+[KubeVirt](https://kubevirt.io). You declare a portable `virtualmachines.vm-api.io`
+object, and this provider backs it with a KubeVirt VM in the same cluster and
+namespace. That includes:
+
+- sizing and firmware (UEFI, Secure Boot, a persistent vTPM)
+- CDI-provisioned boot and data disks
+- pod-network and Multus NICs with static addressing
+- cloud-init and SSH keys
+- placement and tags
+- power control, including suspend
+
+The VM API core controller runs in the same process.
+
+```text
+$ kubectl get virtualmachines.vm-api.io -n team-a -o wide
+NAME     POWER       READY   REASON    PROVIDER-ID                PRIMARY-IP
+e2e-01   PoweredOn   True    Running   kubevirt://team-a/e2e-01   10.244.0.23
+```
+
+## How it works
+
+```text
+vm-api.io VirtualMachine ──infrastructureRef──▶ KubeVirtMachine ──owns──▶ kubevirt.io VirtualMachine ──▶ VMI
+        ▲  ◀──── annotation vm-api.io/virtual-machine ────┘         ├──▶ DataVolume ×N ──▶ PVC ×N
+        └── core mirrors KubeVirtMachine.status ◀────────────────────┘──▶ Secrets: <vm>-cloudinit, <vm>-ssh
+```
+
+- **Two-sided link.** You create the portable VM and an empty `KubeVirtMachine`, and each must name the other:
+  - the portable VM through `spec.infrastructureRef`;
+  - the `KubeVirtMachine` through the `vm-api.io/virtual-machine` annotation.
+
+  Nothing is created on a one-sided reference.
+- **The provider's spec holds KubeVirt-only settings.** Everything portable comes from the vm-api.io object. The resolved desired state is the `kubevirt.io` VM, which you can inspect with `kubectl get virtualmachines.kubevirt.io -o yaml`.
+- **Honest about gaps.** Any portable field KubeVirt cannot honor is listed in `UpToDate=False/UnsupportedByProvider`, for example spot capacity, a public IP, or a Soft power-off. Nothing is silently dropped.
+- **Data is protected.**
+  - A disk with `deleteOnTermination: false` has no owner reference, so no garbage-collection cascade can reach it.
+  - A disk removed from the spec is detached and kept.
+  - A provisioned PVC that is replaced out of band is reported as `DiskLost`, and is never silently re-created from the image.
+
+The full mapping is in [docs/user-guide.md](docs/user-guide.md). The design is the spec at `vm-api/.sdd/specs/001-kubevirt-provider/`.
+
+## Quick start
+
+```sh
+make test                                   # unit + envtest, no cluster needed
+make image-build                            # the manager image (podman or docker)
+make e2e-up                                 # kind + KubeVirt + CDI + Multus + provider
+make e2e                                    # a real guest, end to end
+```
+
+See [docs/testing.md](docs/testing.md) for the manual walkthrough on a Mac, and for testing on real KVM.
+
+## Install on an existing KubeVirt cluster
+
+Requirements:
+
+- KubeVirt v1.10 or newer.
+- CDI v1.66 or newer.
+- Multus, only if you use NetworkAttachmentDefinition networks.
+- A `vmStateStorageClass` in the KubeVirt CR, if you use `firmware.tpm` or UEFI.
+
+```sh
+make image-build IMG=<registry>/vm-api-provider-kubevirt:<tag> && podman push <registry>/vm-api-provider-kubevirt:<tag>
+kubectl apply -k config/default    # edit the image in config/manager/manager.yaml first
+```
+
+The manager hosts the VM API core, so install **one provider per cluster**.
+
+## Security notes
+
+- The provider creates Secrets, holding a copy of your cloud-init data, in every namespace it manages. It reads Secrets uncached, so it needs only `get` on them. On multi-tenant clusters, use `--watch-namespaces`.
+- CDI authorizes clones as the identity that creates the DataVolume, which is this provider. Images may therefore only be cloned from the machine's own namespace, or from namespaces you allow with `--image-source-namespaces`. Grant the provider `create` on `datavolumes/source` **only** in those namespaces.
+
+  CDI also accepts `create pods` in the source namespace as permission to clone from it. Do not grant the provider `pods` access in other namespaces.
+
+## Development status
+
+`v1alpha1`. The VM API modules are not yet published, so `go.mod` uses `replace` directives to the sibling checkout `../vm-api_feature-kubevirt-provider`. Before tagging a release, replace them with pseudo-versions.

@@ -390,7 +390,3 @@ type KubeVirtMachineList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []KubeVirtMachine `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&KubeVirtMachine{}, &KubeVirtMachineList{})
-}

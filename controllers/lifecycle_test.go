@@ -369,8 +369,9 @@ func TestDeletionRetainsAndDeletes(t *testing.T) {
 }
 
 func verbs(ns, name string) []string {
-	var out []string
-	for _, c := range callsFor(ns, name) {
+	calls := callsFor(ns, name)
+	out := make([]string, 0, len(calls))
+	for _, c := range calls {
 		out = append(out, c.Verb)
 	}
 	return out

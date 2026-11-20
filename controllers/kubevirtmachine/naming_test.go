@@ -30,7 +30,7 @@ func TestNamesAreDNSLabelsAndStable(t *testing.T) {
 				t.Fatalf("not a DNS label: %q (from %q)", got, raw)
 			}
 		}
-		if dataDiskName(vm, uid, raw) != dataDiskName(vm, uid, raw) {
+		if first, again := dataDiskName(vm, uid, raw), dataDiskName(vm, uid, raw); first != again {
 			t.Fatal("unstable")
 		}
 	}

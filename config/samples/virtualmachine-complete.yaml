@@ -1,0 +1,78 @@
+# A complete VM: inline sizing, UEFI with Secure Boot and a persistent vTPM, an
+# image-cloned boot disk grown to size, two data disks (one retained after the
+# machine is deleted), a pod-network NIC and a statically addressed bridged NIC,
+# guest DNS, an FQDN host name, SSH keys, user cloud-init, zone placement and
+# tags -- all from the portable object.
+#
+# Prerequisites in the namespace: a cdi.kubevirt.io DataSource "fedora" (and
+# "tools-disk"), a NetworkAttachmentDefinition "storage-br", a StorageClass
+# "standard". See docs/testing.md.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: web-01-userdata
+  namespace: team-a
+stringData:
+  user-data: |
+    #cloud-config
+    packages: [nginx]
+    runcmd: [[systemctl, enable, --now, nginx]]
+---
+apiVersion: vm-api.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: web-01
+  namespace: team-a
+spec:
+  infrastructureRef:
+    apiGroup: infrastructure.kubevirt.vm-api.io
+    kind: KubeVirtMachine
+    name: web-01
+  powerState: PoweredOn
+  powerOffMode: TrySoft
+  instanceType:
+    resources: {cpus: 2, memory: 4Gi}
+  firmware: {type: UEFI, secureBoot: true, tpm: true}
+  bootDisk:
+    source:
+      image: {apiGroup: cdi.kubevirt.io, kind: DataSource, name: fedora}
+    sizeGiB: 30
+    storageClassName: standard
+    deleteOnTermination: true
+  disks:
+    - name: data
+      source: {blank: true}
+      sizeGiB: 20
+      storageClassName: standard
+      deleteOnTermination: false
+    - name: tools
+      source:
+        image: {apiGroup: cdi.kubevirt.io, kind: DataSource, name: tools-disk}
+      sizeGiB: 5
+  network:
+    hostName: web-01.team-a.example.com
+    nameservers: [10.96.0.10, 1.1.1.1]
+    searchDomains: [team-a.example.com]
+    interfaces:
+      - name: primary
+        dhcp4: true
+      - name: storage
+        network: {apiGroup: k8s.cni.cncf.io, kind: NetworkAttachmentDefinition, name: storage-br}
+        addresses: [192.168.50.10/24]
+        gateway4: 192.168.50.1
+        dhcp4: false
+  bootstrap:
+    cloudInit:
+      userData: {name: web-01-userdata, key: user-data}
+  sshPublicKeys: ["ssh-ed25519 AAAA... admin@example.com"]
+  failureDomain: zone-a
+  tags: {owner: team-a, environment: staging}
+---
+apiVersion: infrastructure.kubevirt.vm-api.io/v1alpha1
+kind: KubeVirtMachine
+metadata:
+  name: web-01
+  namespace: team-a
+  annotations:
+    vm-api.io/virtual-machine: web-01
+spec: {}

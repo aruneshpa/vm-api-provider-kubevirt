@@ -22,6 +22,8 @@ GOLANGCI_LINT  := $(TOOLS_BIN)/golangci-lint
 IMG ?= localhost/vm-api-provider-kubevirt:dev
 CONTAINER_TOOL ?= $(shell command -v podman 2>/dev/null || command -v docker)
 PROFILE ?= local-arm64
+# kind v0.33 or newer; the VM API checkout pins one.
+KIND ?= $(firstword $(wildcard $(VM_API_DIR)/hack/tools/bin/$(GOHOSTOS)_$(GOHOSTARCH)/kind) kind)
 
 help: ## Display this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 } ' $(MAKEFILE_LIST)
@@ -59,17 +61,20 @@ lint: $(GOLANGCI_LINT) ## Lint
 test: $(SETUP_ENVTEST) ## Unit and envtest tests
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(TOOLS_BIN) -p path)" go test ./api/... ./controllers/... ./internal/... -count=1
 
+IMAGE_ARCH ?= $(GOHOSTARCH)
+
 .PHONY: image-build
-image-build: ## Build the manager image (context includes the VM API checkout)
-	$(CONTAINER_TOOL) build -t $(IMG) -f Dockerfile ..
+image-build: ## Build the manager image for IMAGE_ARCH (default: the host's)
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_ARCH) go build -trimpath -o bin/manager-linux-$(IMAGE_ARCH) ./cmd/manager
+	$(CONTAINER_TOOL) build --platform linux/$(IMAGE_ARCH) --build-arg TARGETARCH=$(IMAGE_ARCH) -t $(IMG) -f Dockerfile .
 
 .PHONY: e2e-up
 e2e-up: ## Create a kind cluster with KubeVirt, CDI, Multus and storage (PROFILE=full|local-arm64)
-	PROFILE=$(PROFILE) IMG=$(IMG) hack/e2e/up.sh
+	PROFILE=$(PROFILE) IMG=$(IMG) KIND=$(KIND) hack/e2e/up.sh
 
 .PHONY: e2e-down
 e2e-down: ## Delete the e2e kind cluster
-	hack/e2e/down.sh
+	KIND=$(KIND) hack/e2e/down.sh
 
 .PHONY: e2e
 e2e: ## Run the e2e suite against the e2e cluster

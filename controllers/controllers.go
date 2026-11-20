@@ -75,11 +75,13 @@ func AddToManager(mgr ctrl.Manager, opts Options) error {
 		opts.DiscoveryInterval = 10 * time.Second
 	}
 
+	// The core uses the same, older events API; migrate both together.
+	recorder := mgr.GetEventRecorderFor("vm-api-provider-kubevirt") //nolint:staticcheck
 	r := &kubevirtmachine.Reconciler{
 		Client:                mgr.GetClient(),
 		APIReader:             mgr.GetAPIReader(),
 		KubeVirt:              kv,
-		Recorder:              mgr.GetEventRecorderFor("vm-api-provider-kubevirt"),
+		Recorder:              recorder,
 		ImageSourceNamespaces: allowed,
 	}
 

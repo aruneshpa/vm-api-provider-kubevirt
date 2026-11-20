@@ -67,7 +67,6 @@ func recordedPVC(m *kvmv1.KubeVirtMachine, name string) string {
 // pending) nothing is created, but existing disks are still observed.
 func (r *Reconciler) reconcileDisks(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine,
 	res *resolved, create bool, is *issues) (*diskResult, error) {
-
 	out := &diskResult{Attach: map[string]bool{}, Ready: map[string]bool{}, ExistingNames: map[string]bool{}}
 	wanted := map[string]bool{}
 
@@ -163,7 +162,6 @@ func (r *Reconciler) reconcileDisks(ctx context.Context, in *intent, m *kvmv1.Ku
 // deleteOnTermination.
 func (r *Reconciler) adoptOrConflict(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine,
 	d diskIntent, dv *cdiv1.DataVolume, is *issues) (bool, error) {
-
 	retained := dv.Labels[kvmv1.LabelRetainedFrom] != ""
 	if !retained && !controlsDisk(m, dv) {
 		is.add(reasonNameConflict, "DataVolume %s exists and does not belong to this machine", dv.Name)
@@ -275,7 +273,6 @@ func (r *Reconciler) labelPVC(ctx context.Context, ns, name string, edit func(ma
 // day-2 growth and quality-of-service changes.
 func (r *Reconciler) reconcilePVC(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine, d diskIntent,
 	res *resolved, st *kvmv1.DiskStatus, out *diskResult, is *issues) error {
-
 	pvc := &corev1.PersistentVolumeClaim{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: m.Namespace, Name: d.DataVolume}, pvc); err != nil {
 		if !apierrors.IsNotFound(err) {

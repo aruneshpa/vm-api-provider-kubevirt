@@ -45,9 +45,9 @@ func splitList(s string) []string {
 func main() {
 	var (
 		metricsAddr, probeAddr, watchNamespaces, imageNamespaces string
-		leaderElect                                               bool
-		syncPeriod                                                time.Duration
-		maxConcurrent                                             int
+		leaderElect                                              bool
+		syncPeriod                                               time.Duration
+		maxConcurrent                                            int
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", `The metrics endpoint address; "0" disables it.`)
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The health probe endpoint address.")
