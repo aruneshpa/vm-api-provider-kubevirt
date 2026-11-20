@@ -76,6 +76,15 @@ e2e-up: ## Create a kind cluster with KubeVirt, CDI, Multus and storage (PROFILE
 e2e-reload: image-build ## Rebuild the provider image and restart it in the e2e cluster
 	IMG=$(IMG) KIND=$(KIND) hack/e2e/reload.sh
 
+.PHONY: demo-record
+demo-record: ## Record hack/demo.sh against the e2e cluster into docs/demo/ (needs asciinema, agg)
+	mkdir -p docs/demo
+	asciinema rec --overwrite --headless --window-size 120x34 --idle-time-limit 2 \
+	  --title "VM API: KubeVirt provider" -c hack/demo.sh docs/demo/demo.cast
+	agg --speed 1.5 --font-size 16 docs/demo/demo.cast docs/demo/demo.gif
+	ffmpeg -y -loglevel error -i docs/demo/demo.gif -movflags faststart -pix_fmt yuv420p \
+	  -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" docs/demo/demo.mp4
+
 .PHONY: e2e-down
 e2e-down: ## Delete the e2e kind cluster
 	KIND=$(KIND) hack/e2e/down.sh

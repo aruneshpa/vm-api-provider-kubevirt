@@ -20,6 +20,12 @@ NAME     POWER       READY   REASON    PROVIDER-ID                PRIMARY-IP
 e2e-01   PoweredOn   True    Running   kubevirt://team-a/e2e-01   10.244.0.23
 ```
 
+## Demo
+
+![demo](docs/demo/demo.gif)
+
+The demo is a real recording on a laptop: kind on Podman, KubeVirt in emulation, and a Fedora guest. It is also available as [MP4](docs/demo/demo.mp4) and as an [asciinema cast](docs/demo/demo.cast) (`asciinema play docs/demo/demo.cast`). Re-record it with `make demo-record`. The script is [hack/demo.sh](hack/demo.sh).
+
 ## How it works
 
 ```text
