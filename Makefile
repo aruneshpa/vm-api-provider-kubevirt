@@ -72,6 +72,10 @@ image-build: ## Build the manager image for IMAGE_ARCH (default: the host's)
 e2e-up: ## Create a kind cluster with KubeVirt, CDI, Multus and storage (PROFILE=full|local-arm64)
 	PROFILE=$(PROFILE) IMG=$(IMG) KIND=$(KIND) hack/e2e/up.sh
 
+.PHONY: e2e-reload
+e2e-reload: image-build ## Rebuild the provider image and restart it in the e2e cluster
+	IMG=$(IMG) KIND=$(KIND) hack/e2e/reload.sh
+
 .PHONY: e2e-down
 e2e-down: ## Delete the e2e kind cluster
 	KIND=$(KIND) hack/e2e/down.sh

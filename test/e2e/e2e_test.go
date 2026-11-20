@@ -136,7 +136,9 @@ func runtimeCLI() string {
 
 func portableVM(pubKey string) *vmapi.VirtualMachine {
 	mem := resource.MustParse("2Gi") // the Fedora preference requires 2Gi
-	secureBoot := profile == "full" // Secure Boot is x86-only in KubeVirt
+	// Secure Boot and the TPM are x86-only in KubeVirt: arm64 QEMU has no TPM
+	// device model (findings F17).
+	x86 := profile == "full"
 	return &vmapi.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: vmapi.VirtualMachineSpec{
@@ -144,7 +146,7 @@ func portableVM(pubKey string) *vmapi.VirtualMachine {
 			PowerState:        vmapi.PowerStateOn,
 			PowerOffMode:      vmapi.PowerOpModeTrySoft,
 			InstanceType:      &vmapi.InstanceTypeSpec{Resources: &vmapi.ResourceSpec{CPUs: 2, Memory: &mem}},
-			Firmware:          &vmapi.FirmwareSpec{Type: vmapi.FirmwareTypeUEFI, SecureBoot: ptr.To(secureBoot), TPM: ptr.To(true)},
+			Firmware:          &vmapi.FirmwareSpec{Type: vmapi.FirmwareTypeUEFI, SecureBoot: ptr.To(x86), TPM: ptr.To(x86)},
 			BootDisk: &vmapi.BootDiskSpec{
 				Source:           vmapi.DiskSource{Image: &vmapi.ObjectReference{APIGroup: "cdi.kubevirt.io", Kind: "DataSource", Name: "fedora"}},
 				SizeGiB:          ptr.To[int64](8),
@@ -262,8 +264,8 @@ func TestCompleteVirtualMachine(t *testing.T) {
 		Expect(out).To(ContainSubstring("team-a.example.com"))                  // search domain
 		Expect(out).To(MatchRegexp(`(?m)^\S+\s+1073741824$`))                   // the 1Gi data disk
 		Expect(out).To(ContainSubstring("UEFI"))
-		Expect(out).To(ContainSubstring("TPM"))
 		if profile == "full" {
+			Expect(out).To(ContainSubstring("TPM"))
 			Expect(out).To(ContainSubstring("SecureBoot enabled"))
 		}
 	})

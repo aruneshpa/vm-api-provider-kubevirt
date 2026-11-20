@@ -165,6 +165,9 @@ func observe(in observeInput) observation {
 	case (vmi == nil || isFinal(vmi)) && desiredOff:
 		return set(off, t, reasonStopped, "stopped")
 
+	case syncFailed(vmi) != "":
+		return set(off, f, reasonProviderError, "KubeVirt cannot start the machine: "+syncFailed(vmi))
+
 	case vmi == nil && printable == kubevirtv1.VirtualMachineStatusCrashLoopBackOff:
 		msg := "the machine fails to start"
 		if in.VM.Status.StartFailure != nil {
@@ -190,6 +193,20 @@ func observe(in observeInput) observation {
 		return set(off, f, reasonStarting, "starting")
 	}
 	return set("", metav1.ConditionUnknown, reasonUnknown, fmt.Sprintf("VMI phase %q", vmi.Status.Phase))
+}
+
+// syncFailed returns virt-handler's message when it could not start the
+// domain, for example a device the host's QEMU does not support. Without it
+// the only visible symptom is a growing restart count.
+func syncFailed(vmi *kubevirtv1.VirtualMachineInstance) string {
+	if vmi == nil || vmi.Status.Phase == kubevirtv1.Running {
+		return ""
+	}
+	if c := vmiCondition(vmi, kubevirtv1.VirtualMachineInstanceSynchronized); c != nil &&
+		c.Status == corev1.ConditionFalse && c.Message != "" {
+		return c.Message
+	}
+	return ""
 }
 
 func unschedulable(vmi *kubevirtv1.VirtualMachineInstance) bool {

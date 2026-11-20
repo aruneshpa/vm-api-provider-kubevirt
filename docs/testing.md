@@ -93,7 +93,7 @@ It drives one machine through the portable API only. It asserts the following:
    - the search domain is configured;
    - a 1 GiB data disk is present;
    - the machine booted UEFI;
-   - `/dev/tpm0` exists.
+   - on x86 only (`full` profile): `/dev/tpm0` exists and Secure Boot is enabled. arm64 KubeVirt has neither.
 3. **On the network:** the kind node pings `192.168.50.10` over the Multus bridge.
 4. **Power:**
    - Suspended, then back to running;
@@ -119,7 +119,7 @@ metadata: {name: web, namespace: team-a}
 spec:
   infrastructureRef: {apiGroup: infrastructure.kubevirt.vm-api.io, kind: KubeVirtMachine, name: web}
   instanceType: {resources: {cpus: 2, memory: 2Gi}}   # the Fedora preference requires 2Gi
-  firmware: {type: UEFI, tpm: true}            # add secureBoot: true on x86 (level 3)
+  firmware: {type: UEFI}                       # add secureBoot: true and tpm: true on x86 (level 3)
   bootDisk:
     source: {image: {apiGroup: cdi.kubevirt.io, kind: DataSource, name: fedora}}
     sizeGiB: 8
@@ -213,7 +213,7 @@ make e2e-down
 
 ## 3. On real KVM: the strongest evidence
 
-Emulation proves correctness. It does not prove performance, and it cannot test Secure Boot, because KubeVirt implements Secure Boot only on x86. To test on real KVM, use either of these:
+Emulation proves correctness. It does not prove performance, and on Apple Silicon it cannot test Secure Boot or the vTPM, because KubeVirt implements both only on x86. To test on real KVM, use either of these:
 
 - **A Linux x86 host with `/dev/kvm`.** A workstation, a bare-metal server, or a cloud VM with nested virtualization works (for example GCP with `--enable-nested-virtualization`, or an AWS `.metal` instance). Run the same harness with Docker or Podman:
 

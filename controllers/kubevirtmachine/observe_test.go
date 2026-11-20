@@ -91,6 +91,9 @@ func TestObserveTable(t *testing.T) {
 			"PoweredOff", "True", reasonStopped},
 		{"crash loop", observeInput{Desired: vmapi.PowerStateOn, VM: crashing, BootDiskReady: true, FirstBooted: true},
 			"PoweredOff", "False", reasonProviderError},
+		{"domain cannot start", observeInput{Desired: vmapi.PowerStateOn, VM: vmWith(kubevirtv1.VirtualMachineStatusStarting), BootDiskReady: true,
+			VMI: vmiIn(kubevirtv1.Scheduled, cond(kubevirtv1.VirtualMachineInstanceSynchronized, corev1.ConditionFalse, "Synchronizing"))},
+			"PoweredOff", "False", reasonStarting},
 		{"guest shutdown under RerunOnFailure", observeInput{Desired: vmapi.PowerStateOn, RunStrategy: kvmv1.RunStrategyRerunOnFailure,
 			VM: vmWith(kubevirtv1.VirtualMachineStatusStopped), BootDiskReady: true, VMI: vmiIn(kubevirtv1.Succeeded)},
 			"PoweredOff", "False", reasonGuestShutdown},
@@ -111,6 +114,16 @@ func TestObserveTable(t *testing.T) {
 					tc.power, tc.status, tc.reason)
 			}
 		})
+	}
+}
+
+func TestSyncFailureIsReported(t *testing.T) {
+	c := cond(kubevirtv1.VirtualMachineInstanceSynchronized, corev1.ConditionFalse, "Synchronizing")
+	c.Message = "unsupported configuration: QEMU does not support TPM model tpm-crb"
+	o := observe(observeInput{Desired: vmapi.PowerStateOn, VM: vmWith(kubevirtv1.VirtualMachineStatusStarting),
+		BootDiskReady: true, VMI: vmiIn(kubevirtv1.Scheduled, c)})
+	if o.Reason != reasonProviderError || !strings.Contains(o.Message, "tpm-crb") {
+		t.Fatalf("got %s %q", o.Reason, o.Message)
 	}
 }
 

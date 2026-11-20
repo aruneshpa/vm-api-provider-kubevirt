@@ -95,3 +95,12 @@ Found on the first real clone. A cross-namespace clone, here from `golden-images
 ## F16. KubeVirt on Podman needs a rootful machine
 
 Found on the first boot. virt-handler creates and chowns a tap device for each guest NIC. On a rootless Podman machine that fails with `failed to set up tun device, chown /proc/self/fd/N: operation not permitted`, and the VMI crashes on every start. The provider reported it correctly as `InfrastructureReady=False/ProviderError`, along with KubeVirt's start-failure count. `hack/e2e/up.sh` now refuses a rootless machine and says how to switch.
+
+## F17. No vTPM on arm64
+
+Found on the first rootful boot. KubeVirt's admission accepts `devices.tpm` on arm64, but arm64 QEMU has no TPM device model, so libvirt refuses the domain: `The QEMU executable /usr/libexec/qemu-kvm does not support TPM model tpm-crb`. The VMI crash-loops. Two changes followed:
+
+- The provider now reports virt-handler's own sync-failure message, so the portable VM reads `ProviderError: KubeVirt cannot start the machine: ... tpm-crb`, instead of only a restart count.
+- On arm64, `firmware.tpm`, like `firmware.secureBoot`, can only be verified in the `full` (x86) profile.
+
+A future improvement would be to report `UnsupportedByProvider` up front from the cluster's default architecture (`KubeVirt.status.defaultArchitecture`).
