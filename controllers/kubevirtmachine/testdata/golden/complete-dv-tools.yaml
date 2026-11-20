@@ -1,0 +1,30 @@
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  annotations:
+    cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    infrastructure.kubevirt.vm-api.io/machine-uid: 11111111-2222-3333-4444-555555555555
+    infrastructure.kubevirt.vm-api.io/source-fingerprint: 5e61e20e76ec907e
+  labels:
+    environment: staging
+    infrastructure.kubevirt.vm-api.io/machine: web-01
+    owner: team-a
+    vm-api.io/virtual-machine: web-01
+  name: web-01-disk-tools
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: infrastructure.kubevirt.vm-api.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: KubeVirtMachine
+    name: web-01
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  sourceRef:
+    kind: DataSource
+    name: tools-disk
+  storage:
+    resources:
+      requests:
+        storage: 5Gi
+status: {}

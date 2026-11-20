@@ -1,0 +1,31 @@
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  annotations:
+    cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    infrastructure.kubevirt.vm-api.io/machine-uid: 11111111-2222-3333-4444-555555555555
+    infrastructure.kubevirt.vm-api.io/source-fingerprint: 727c4c4239e4323b
+  labels:
+    environment: staging
+    infrastructure.kubevirt.vm-api.io/machine: web-01
+    owner: team-a
+    vm-api.io/virtual-machine: web-01
+  name: web-01-boot
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: infrastructure.kubevirt.vm-api.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: KubeVirtMachine
+    name: web-01
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  sourceRef:
+    kind: DataSource
+    name: fedora
+  storage:
+    resources:
+      requests:
+        storage: 30Gi
+    storageClassName: standard
+status: {}

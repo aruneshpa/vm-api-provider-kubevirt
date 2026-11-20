@@ -1,0 +1,44 @@
+version: 2
+ethernets:
+  primary:
+    match:
+      macaddress: "02:01:1a:5a:55:10"
+    dhcp4: true
+    nameservers:
+      addresses:
+        - "10.96.0.10"
+        - "1.1.1.1"
+      search:
+        - "team-a.example.com"
+  storage:
+    match:
+      macaddress: "02:ce:98:7f:e2:89"
+    dhcp4: false
+    addresses:
+      - "192.168.50.10/24"
+    routes:
+      - to: "0.0.0.0/0"
+        via: "192.168.50.1"
+        metric: 101
+    nameservers:
+      addresses:
+        - "10.96.0.10"
+        - "1.1.1.1"
+      search:
+        - "team-a.example.com"
+  v6:
+    match:
+      macaddress: "02:01:a7:5d:b4:dd"
+    dhcp4: false
+    addresses:
+      - "fd00::10/64"
+    routes:
+      - to: "::/0"
+        via: "fd00::1"
+        metric: 102
+    nameservers:
+      addresses:
+        - "10.96.0.10"
+        - "1.1.1.1"
+      search:
+        - "team-a.example.com"

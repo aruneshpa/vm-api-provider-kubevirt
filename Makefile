@@ -1,0 +1,76 @@
+# vm-api-provider-kubevirt
+
+SHELL := /usr/bin/env bash
+.DEFAULT_GOAL := help
+
+GOHOSTOS   := $(shell go env GOHOSTOS)
+GOHOSTARCH := $(shell go env GOHOSTARCH)
+TOOLS_BIN  := $(abspath hack/tools/bin/$(GOHOSTOS)_$(GOHOSTARCH))
+export PATH := $(TOOLS_BIN):$(PATH)
+
+# The VM API checkout this provider builds against (see the replace
+# directives in go.mod). Its generated CRD is vendored for tests and deploys.
+VM_API_DIR ?= ../vm-api_feature-kubevirt-provider
+
+CONTROLLER_TOOLS_VERSION ?= v0.21.0
+GOLANGCI_LINT_VERSION    ?= v2.6.2
+ENVTEST_K8S_VERSION      ?= 1.34.1
+CONTROLLER_GEN := $(TOOLS_BIN)/controller-gen
+SETUP_ENVTEST  := $(TOOLS_BIN)/setup-envtest
+GOLANGCI_LINT  := $(TOOLS_BIN)/golangci-lint
+
+IMG ?= localhost/vm-api-provider-kubevirt:dev
+CONTAINER_TOOL ?= $(shell command -v podman 2>/dev/null || command -v docker)
+PROFILE ?= local-arm64
+
+help: ## Display this help
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 } ' $(MAKEFILE_LIST)
+
+$(CONTROLLER_GEN):
+	GOBIN=$(TOOLS_BIN) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_TOOLS_VERSION)
+
+$(SETUP_ENVTEST):
+	GOBIN=$(TOOLS_BIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.24
+
+$(GOLANGCI_LINT):
+	GOBIN=$(TOOLS_BIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+.PHONY: generate
+generate: $(CONTROLLER_GEN) ## Generate deepcopy, CRD and RBAC; vendor the vm-api CRD
+	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt paths=./api/...
+	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=config/crd/bases
+	$(CONTROLLER_GEN) rbac:roleName=vm-api-provider-kubevirt paths=./controllers/... output:rbac:artifacts:config=config/rbac
+	cp $(VM_API_DIR)/config/crd/bases/vm-api.io_virtualmachines.yaml config/crd/vm-api/
+
+.PHONY: verify
+verify: generate ## Verify generated files are up to date
+	@git diff --exit-code -- api config || (echo "generated files are out of date; run make generate" && exit 1)
+
+.PHONY: build
+build: ## Build the manager
+	go build -o bin/manager ./cmd/manager
+
+.PHONY: lint
+lint: $(GOLANGCI_LINT) ## Lint
+	go vet ./...
+	$(GOLANGCI_LINT) run ./...
+
+.PHONY: test
+test: $(SETUP_ENVTEST) ## Unit and envtest tests
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(TOOLS_BIN) -p path)" go test ./api/... ./controllers/... ./internal/... -count=1
+
+.PHONY: image-build
+image-build: ## Build the manager image (context includes the VM API checkout)
+	$(CONTAINER_TOOL) build -t $(IMG) -f Dockerfile ..
+
+.PHONY: e2e-up
+e2e-up: ## Create a kind cluster with KubeVirt, CDI, Multus and storage (PROFILE=full|local-arm64)
+	PROFILE=$(PROFILE) IMG=$(IMG) hack/e2e/up.sh
+
+.PHONY: e2e-down
+e2e-down: ## Delete the e2e kind cluster
+	hack/e2e/down.sh
+
+.PHONY: e2e
+e2e: ## Run the e2e suite against the e2e cluster
+	PROFILE=$(PROFILE) go test -tags e2e ./test/e2e/... -count=1 -timeout 120m -v

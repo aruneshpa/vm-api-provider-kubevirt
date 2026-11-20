@@ -1,0 +1,5 @@
+#cloud-config
+hostname: "mini"
+fqdn: "mini.example.com"
+prefer_fqdn_over_hostname: true
+manage_etc_hosts: true

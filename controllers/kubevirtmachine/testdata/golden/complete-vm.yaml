@@ -1,0 +1,96 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  labels:
+    environment: staging
+    infrastructure.kubevirt.vm-api.io/machine: web-01
+    owner: team-a
+    vm-api.io/virtual-machine: web-01
+  name: web-01
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: infrastructure.kubevirt.vm-api.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: KubeVirtMachine
+    name: web-01
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  runStrategy: Always
+  template:
+    metadata:
+      labels:
+        infrastructure.kubevirt.vm-api.io/machine: web-01
+        vm-api.io/virtual-machine: web-01
+    spec:
+      accessCredentials:
+      - sshPublicKey:
+          propagationMethod:
+            noCloud: {}
+          source:
+            secret:
+              secretName: web-01-ssh
+      domain:
+        cpu:
+          cores: 1
+          sockets: 2
+          threads: 1
+        devices:
+          disks:
+          - bootOrder: 1
+            disk: {}
+            name: boot
+          - disk: {}
+            name: disk-data
+          - disk: {}
+            name: disk-tools
+          - disk: {}
+            name: cloudinit
+          interfaces:
+          - macAddress: 02:01:1a:5a:55:10
+            masquerade: {}
+            name: primary
+          - bridge: {}
+            macAddress: 02:ce:98:7f:e2:89
+            name: storage
+          tpm:
+            persistent: true
+        features:
+          acpi: {}
+          smm:
+            enabled: true
+        firmware:
+          bootloader:
+            efi:
+              persistent: true
+              secureBoot: true
+        memory:
+          guest: 4Gi
+        resources: {}
+      hostname: web-01
+      networks:
+      - name: primary
+        pod: {}
+      - multus:
+          networkName: team-a/storage-br
+        name: storage
+      nodeSelector:
+        topology.kubernetes.io/zone: zone-a
+      terminationGracePeriodSeconds: 180
+      volumes:
+      - dataVolume:
+          name: web-01-boot
+        name: boot
+      - dataVolume:
+          name: web-01-disk-data
+        name: disk-data
+      - dataVolume:
+          name: web-01-disk-tools
+        name: disk-tools
+      - cloudInitNoCloud:
+          networkDataSecretRef:
+            name: web-01-cloudinit
+          secretRef:
+            name: web-01-cloudinit
+        name: cloudinit
+status: {}

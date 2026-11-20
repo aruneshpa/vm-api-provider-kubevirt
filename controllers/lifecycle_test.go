@@ -1,0 +1,387 @@
+// © Broadcom. All Rights Reserved.
+// The term “Broadcom” refers to Broadcom Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: Apache-2.0
+
+package controllers_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	. "github.com/onsi/gomega"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	kubevirtv1 "kubevirt.io/api/core/v1"
+	cdiv1 "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	vmapi "github.com/vm-api/vm-api/api/v1alpha1"
+
+	kvmv1 "github.com/vm-api/vm-api-provider-kubevirt/api/v1alpha1"
+)
+
+func TestLinkageCreatesNothingUntilMutual(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+
+	f.create(f.machine("lonely", false))
+	f.expectCondition("lonely", "InfrastructureReady", metav1.ConditionFalse, "NotLinked")
+
+	f.create(f.machine("orphan", true))
+	f.expectCondition("orphan", "InfrastructureReady", metav1.ConditionFalse, "ParentMissing")
+
+	other := f.vm("one-sided", func(s *vmapi.VirtualMachineSpec) { s.InfrastructureRef.Name = "elsewhere" })
+	f.create(other, f.machine("one-sided", true))
+	f.expectCondition("one-sided", "InfrastructureReady", metav1.ConditionFalse, "NotMutual")
+
+	f.g.Consistently(func(g Gomega) {
+		list := &kubevirtv1.VirtualMachineList{}
+		g.Expect(k8s.List(ctx, list, client.InNamespace(f.ns))).To(Succeed())
+		g.Expect(list.Items).To(BeEmpty())
+		dvs := &cdiv1.DataVolumeList{}
+		g.Expect(k8s.List(ctx, dvs, client.InNamespace(f.ns))).To(Succeed())
+		g.Expect(dvs.Items).To(BeEmpty())
+	}).Should(Succeed())
+}
+
+func TestCreateReadyAndMirror(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("web", nil), f.machine("web", true))
+
+	// The kubevirt.io VM, three disks and two Secrets are created.
+	kv := &kubevirtv1.VirtualMachine{}
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(k8s.Get(ctx, f.key("web"), kv)).To(Succeed())
+	}).Should(Succeed())
+	f.g.Expect(*kv.Spec.RunStrategy).To(Equal(kubevirtv1.RunStrategyAlways))
+	f.g.Expect(kv.Spec.Template.Spec.Domain.CPU.Sockets).To(Equal(uint32(2)))
+	f.g.Expect(kv.Spec.Preference.Name).To(Equal("fedora"), "preference from the DataSource label")
+	f.g.Expect(kv.Spec.Template.Spec.Networks[1].Multus.NetworkName).To(Equal(f.ns + "/storage-br"))
+
+	dvs := &cdiv1.DataVolumeList{}
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(k8s.List(ctx, dvs, client.InNamespace(f.ns))).To(Succeed())
+		g.Expect(dvs.Items).To(HaveLen(3))
+	}).Should(Succeed())
+	for _, dv := range dvs.Items {
+		retain := strings.HasSuffix(dv.Name, "-disk-data")
+		f.g.Expect(dv.OwnerReferences == nil).To(Equal(retain), "only the retain-eligible disk lacks an owner reference: %s", dv.Name)
+		f.g.Expect(dv.Annotations[kvmv1.AnnotationMachineUID]).ToNot(BeEmpty())
+	}
+
+	ci := &corev1.Secret{}
+	f.g.Expect(k8s.Get(ctx, f.key("web-cloudinit"), ci)).To(Succeed())
+	f.g.Expect(string(ci.Data["userdata"])).To(ContainSubstring("packages: [nginx]"))
+	f.g.Expect(string(ci.Data["networkdata"])).To(ContainSubstring("192.168.50.10/24"))
+	f.g.Expect(k8s.Get(ctx, f.key("web-ssh"), &corev1.Secret{})).To(Succeed())
+
+	// Before the disks exist the machine is provisioning.
+	f.expectCondition("web", "InfrastructureReady", metav1.ConditionFalse, "Provisioning")
+
+	f.playCDI("web")
+	f.playKubeVirt("web")
+	m := f.expectCondition("web", "InfrastructureReady", metav1.ConditionTrue, "Running")
+	f.g.Expect(m.Status.PowerState).To(Equal("PoweredOn"))
+	f.g.Expect(m.Status.ProviderID).To(Equal("kubevirt://" + f.ns + "/web"))
+	f.g.Expect(m.Status.ProviderMetadata["kubevirt.io/node"]).To(Equal("node-1"))
+	f.g.Expect(m.Status.FirstBootTime).ToNot(BeNil())
+	f.g.Expect(m.Status.Disks).To(HaveLen(3))
+	for _, d := range m.Status.Disks {
+		f.g.Expect(d.PVCUID).ToNot(BeEmpty(), "PVC UID pinned for %s", d.Name)
+	}
+
+	// The in-process core mirrors the contract onto the portable object.
+	f.g.Eventually(func(g Gomega) {
+		vm := &vmapi.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("web"), vm)).To(Succeed())
+		g.Expect(vm.Status.PowerState).To(Equal(vmapi.PowerStateOn))
+		g.Expect(vm.Status.Ready).To(BeTrue())
+		g.Expect(vm.Status.Addresses).To(ConsistOf(
+			vmapi.VirtualMachineAddress{Interface: "primary", Type: "InternalIP", Address: "10.244.0.7"},
+			vmapi.VirtualMachineAddress{Interface: "storage", Type: "InternalIP", Address: "192.168.50.10"},
+		))
+	}).Should(Succeed())
+}
+
+func TestPowerOperations(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("pw", nil), f.machine("pw", true))
+	f.playCDI("pw")
+	f.g.Eventually(func(g Gomega) { g.Expect(k8s.Get(ctx, f.key("pw"), &kubevirtv1.VirtualMachine{})).To(Succeed()) }).Should(Succeed())
+	f.playKubeVirt("pw")
+	f.expectCondition("pw", "InfrastructureReady", metav1.ConditionTrue, "Running")
+
+	// Suspended pauses the VMI.
+	f.updateVM("pw", func(s *vmapi.VirtualMachineSpec) { s.PowerState = vmapi.PowerStateSuspended })
+	f.g.Eventually(func() []string { return verbs(f.ns, "pw") }).Should(ContainElement("pause"))
+	f.setVMIPaused("pw", "PausedByUser")
+	m := f.expectCondition("pw", "InfrastructureReady", metav1.ConditionTrue, "Suspended")
+	f.g.Expect(m.Status.PowerState).To(Equal("Suspended"))
+	pauses := count(verbs(f.ns, "pw"), "pause")
+	f.g.Consistently(func() int { return count(verbs(f.ns, "pw"), "pause") }).Should(Equal(pauses),
+		"an already paused VMI is not paused again")
+
+	// Hard power-off: unpause is not needed, the stop has a zero grace period.
+	f.updateVM("pw", func(s *vmapi.VirtualMachineSpec) {
+		s.PowerState, s.PowerOffMode = vmapi.PowerStateOff, vmapi.PowerOpModeHard
+	})
+	f.g.Eventually(func(g Gomega) {
+		var stops int
+		for _, c := range callsFor(f.ns, "pw") {
+			if c.Verb == "stop" {
+				g.Expect(c.GracePeriod).To(BeZero())
+				stops++
+			}
+		}
+		g.Expect(stops).To(BeNumerically(">=", 1))
+		kv := &kubevirtv1.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("pw"), kv)).To(Succeed())
+		g.Expect(*kv.Spec.RunStrategy).To(Equal(kubevirtv1.RunStrategyHalted))
+	}).Should(Succeed())
+
+	// The VMI goes away: stopped as asked.
+	f.g.Expect(k8s.Delete(ctx, &kubevirtv1.VirtualMachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "pw", Namespace: f.ns}})).To(Succeed())
+	m = f.expectCondition("pw", "InfrastructureReady", metav1.ConditionTrue, "Stopped")
+	f.g.Expect(m.Status.PowerState).To(Equal("PoweredOff"))
+	f.g.Expect(m.Status.Addresses).To(BeEmpty())
+}
+
+func TestSoftPowerOffIsWithheld(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("soft", nil), f.machine("soft", true))
+	f.playCDI("soft")
+	f.g.Eventually(func(g Gomega) { g.Expect(k8s.Get(ctx, f.key("soft"), &kubevirtv1.VirtualMachine{})).To(Succeed()) }).Should(Succeed())
+	f.playKubeVirt("soft")
+	f.expectCondition("soft", "InfrastructureReady", metav1.ConditionTrue, "Running")
+
+	f.updateVM("soft", func(s *vmapi.VirtualMachineSpec) {
+		s.PowerState, s.PowerOffMode = vmapi.PowerStateOff, vmapi.PowerOpModeSoft
+	})
+	m := f.expectCondition("soft", "UpToDate", metav1.ConditionFalse, "UnsupportedByProvider")
+	f.g.Expect(condition(m, "UpToDate").Message).To(ContainSubstring("powerOffMode Soft is not available"))
+	f.g.Consistently(func(g Gomega) {
+		kv := &kubevirtv1.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("soft"), kv)).To(Succeed())
+		g.Expect(*kv.Spec.RunStrategy).To(Equal(kubevirtv1.RunStrategyAlways))
+	}).Should(Succeed())
+	f.g.Expect(verbs(f.ns, "soft")).ToNot(ContainElement("stop"))
+}
+
+func TestNameConflictTakesNothingOver(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	foreign := &kubevirtv1.VirtualMachine{
+		ObjectMeta: metav1.ObjectMeta{Name: "taken", Namespace: f.ns, Labels: map[string]string{"owner": "someone"}},
+		Spec:       kubevirtv1.VirtualMachineSpec{RunStrategy: ptr.To(kubevirtv1.RunStrategyHalted)},
+	}
+	f.create(foreign, f.vm("taken", nil), f.machine("taken", true))
+
+	m := f.expectCondition("taken", "InfrastructureReady", metav1.ConditionFalse, "NameConflict")
+	f.g.Expect(condition(m, "InfrastructureReady").Message).To(ContainSubstring("does not belong to this machine"))
+	f.g.Consistently(func(g Gomega) {
+		kv := &kubevirtv1.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("taken"), kv)).To(Succeed())
+		g.Expect(kv.OwnerReferences).To(BeEmpty())
+		g.Expect(*kv.Spec.RunStrategy).To(Equal(kubevirtv1.RunStrategyHalted))
+		g.Expect(kv.Spec.Template).To(BeNil())
+	}).Should(Succeed())
+}
+
+func TestReferencesAndAllowlist(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+
+	f.create(f.vm("noimage", func(s *vmapi.VirtualMachineSpec) { s.BootDisk.Source.Image = image("missing") }),
+		f.machine("noimage", true))
+	m := f.expectCondition("noimage", "InfrastructureReady", metav1.ConditionFalse, "ReferenceNotFound")
+	f.g.Expect(condition(m, "InfrastructureReady").Message).To(ContainSubstring("DataSource missing not found"))
+
+	stolen := &cdiv1.DataSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "stolen", Namespace: f.ns},
+		Spec:       cdiv1.DataSourceSpec{Source: cdiv1.DataSourceSource{PVC: &cdiv1.DataVolumeSourcePVC{Namespace: "kube-system", Name: "secret-disk"}}},
+	}
+	f.create(stolen, f.vm("deputy", func(s *vmapi.VirtualMachineSpec) { s.BootDisk.Source.Image = image("stolen") }),
+		f.machine("deputy", true))
+	m = f.expectCondition("deputy", "InfrastructureReady", metav1.ConditionFalse, "InvalidConfiguration")
+	f.g.Expect(condition(m, "InfrastructureReady").Message).To(ContainSubstring("image source namespace kube-system is not allowed"))
+
+	f.g.Consistently(func(g Gomega) {
+		list := &kubevirtv1.VirtualMachineList{}
+		g.Expect(k8s.List(ctx, list, client.InNamespace(f.ns))).To(Succeed())
+		g.Expect(list.Items).To(BeEmpty(), "a blocked machine creates nothing")
+	}).Should(Succeed())
+}
+
+func TestDayTwoDisks(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("d2", nil), f.machine("d2", true))
+	f.playCDI("d2")
+	f.g.Eventually(func(g Gomega) { g.Expect(k8s.Get(ctx, f.key("d2"), &kubevirtv1.VirtualMachine{})).To(Succeed()) }).Should(Succeed())
+	f.playKubeVirt("d2")
+	f.expectCondition("d2", "InfrastructureReady", metav1.ConditionTrue, "Running")
+
+	// Growing the boot disk patches the PVC and reports Resizing until the
+	// capacity catches up.
+	f.updateVM("d2", func(s *vmapi.VirtualMachineSpec) { s.BootDisk.SizeGiB = ptr.To[int64](20) })
+	f.expectCondition("d2", "UpToDate", metav1.ConditionFalse, "Resizing")
+	pvc := &corev1.PersistentVolumeClaim{}
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(k8s.Get(ctx, f.key("d2-boot"), pvc)).To(Succeed())
+		q := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+		g.Expect(q.String()).To(Equal("20Gi"))
+	}).Should(Succeed())
+	pvc.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}
+	f.g.Expect(k8s.Status().Update(ctx, pvc)).To(Succeed())
+	f.expectCondition("d2", "UpToDate", metav1.ConditionTrue, "Applied")
+
+	// Removing a disk detaches it and retains its data, even though its
+	// deleteOnTermination is the default true.
+	f.updateVM("d2", func(s *vmapi.VirtualMachineSpec) { s.Disks = s.Disks[:1] })
+	f.g.Eventually(func(g Gomega) {
+		dv := &cdiv1.DataVolume{}
+		g.Expect(k8s.Get(ctx, f.key("d2-disk-scratch"), dv)).To(Succeed())
+		g.Expect(dv.OwnerReferences).To(BeEmpty())
+		g.Expect(dv.Labels[kvmv1.LabelRetainedFrom]).To(Equal("d2"))
+		kv := &kubevirtv1.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("d2"), kv)).To(Succeed())
+		for _, v := range kv.Spec.Template.Spec.Volumes {
+			g.Expect(v.Name).ToNot(Equal("disk-scratch"))
+		}
+	}).Should(Succeed())
+
+	// Re-adding it with the same source re-adopts it.
+	f.updateVM("d2", func(s *vmapi.VirtualMachineSpec) {
+		s.Disks = append(s.Disks, vmapi.DiskSpec{Name: "scratch", Source: vmapi.DiskSource{Blank: true}, SizeGiB: ptr.To[int64](1)})
+	})
+	f.g.Eventually(func(g Gomega) {
+		dv := &cdiv1.DataVolume{}
+		g.Expect(k8s.Get(ctx, f.key("d2-disk-scratch"), dv)).To(Succeed())
+		g.Expect(dv.Labels).ToNot(HaveKey(kvmv1.LabelRetainedFrom))
+		g.Expect(dv.OwnerReferences).To(HaveLen(1))
+	}).Should(Succeed())
+}
+
+func TestDiskLostAndChildRecreated(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("rec", nil), f.machine("rec", true))
+	f.playCDI("rec")
+	f.g.Eventually(func(g Gomega) { g.Expect(k8s.Get(ctx, f.key("rec"), &kubevirtv1.VirtualMachine{})).To(Succeed()) }).Should(Succeed())
+	f.playKubeVirt("rec")
+	f.expectCondition("rec", "InfrastructureReady", metav1.ConditionTrue, "Running")
+
+	// Deleting the kubevirt.io VM out of band: it is re-created against the
+	// existing disks. (envtest has no garbage collector, so the test removes
+	// the foreground finalizer itself.)
+	kv := &kubevirtv1.VirtualMachine{}
+	f.g.Expect(k8s.Get(ctx, f.key("rec"), kv)).To(Succeed())
+	oldUID := kv.UID
+	f.g.Expect(k8s.Delete(ctx, kv)).To(Succeed())
+	f.g.Eventually(func(g Gomega) {
+		fresh := &kubevirtv1.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("rec"), fresh)).To(Succeed())
+		g.Expect(fresh.UID).ToNot(Equal(oldUID))
+	}).Should(Succeed())
+
+	// A provisioned PVC replaced out of band is not accepted as the disk.
+	pvc := &corev1.PersistentVolumeClaim{}
+	f.g.Expect(k8s.Get(ctx, f.key("rec-disk-data"), pvc)).To(Succeed())
+	f.g.Expect(k8s.Delete(ctx, pvc)).To(Succeed())
+	f.g.Eventually(func(g Gomega) {
+		cur := &corev1.PersistentVolumeClaim{}
+		err := k8s.Get(ctx, f.key("rec-disk-data"), cur)
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		g.Expect(err).ToNot(HaveOccurred())
+		cur.Finalizers = nil // envtest has no pvc-protection controller
+		g.Expect(k8s.Update(ctx, cur)).To(Succeed())
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("rec-disk-data"), cur))).To(BeTrue())
+	}).Should(Succeed())
+	f.g.Expect(k8s.Delete(ctx, &kubevirtv1.VirtualMachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "rec", Namespace: f.ns}})).To(Succeed())
+	f.playCDI("rec") // CDI re-creating the PVC from the live DataVolume
+	m := f.expectCondition("rec", "InfrastructureReady", metav1.ConditionFalse, "DiskLost")
+	// Caught either as soon as the PVC disappears, or when CDI re-creates it.
+	f.g.Expect(condition(m, "InfrastructureReady").Message).To(Or(
+		ContainSubstring("was replaced"), ContainSubstring("is gone")))
+}
+
+func TestDeletionRetainsAndDeletes(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("bye", nil), f.machine("bye", true))
+	f.playCDI("bye")
+	f.g.Eventually(func(g Gomega) { g.Expect(k8s.Get(ctx, f.key("bye"), &kubevirtv1.VirtualMachine{})).To(Succeed()) }).Should(Succeed())
+	f.expectCondition("bye", "InfrastructureReady", metav1.ConditionFalse, "Starting")
+
+	// Deleting the portable VM: the core deletes the KubeVirtMachine, which
+	// deletes its kubevirt.io VM (waiting for it), then its disks.
+	f.g.Expect(k8s.Delete(ctx, &vmapi.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "bye", Namespace: f.ns}})).To(Succeed())
+	f.g.Eventually(func(g Gomega) {
+		kv := &kubevirtv1.VirtualMachine{}
+		err := k8s.Get(ctx, f.key("bye"), kv)
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(kv.DeletionTimestamp).ToNot(BeNil())
+		kv.Finalizers = nil // play the garbage collector
+		g.Expect(k8s.Update(ctx, kv)).To(Succeed())
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("bye"), kv))).To(BeTrue())
+	}).Should(Succeed())
+
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("bye"), &kvmv1.KubeVirtMachine{}))).To(BeTrue())
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("bye"), &vmapi.VirtualMachine{}))).To(BeTrue())
+	}).Should(Succeed())
+
+	kept := &cdiv1.DataVolume{}
+	f.g.Expect(k8s.Get(ctx, f.key("bye-disk-data"), kept)).To(Succeed())
+	f.g.Expect(kept.Labels[kvmv1.LabelRetainedFrom]).To(Equal("bye"))
+	f.g.Expect(kept.Annotations).ToNot(HaveKey(kvmv1.AnnotationMachineUID))
+	keptPVC := &corev1.PersistentVolumeClaim{}
+	f.g.Expect(k8s.Get(ctx, f.key("bye-disk-data"), keptPVC)).To(Succeed())
+	f.g.Expect(keptPVC.Labels[kvmv1.LabelRetainedFrom]).To(Equal("bye"))
+
+	for _, gone := range []string{"bye-boot", "bye-disk-scratch"} {
+		dv := &cdiv1.DataVolume{}
+		err := k8s.Get(ctx, f.key(gone), dv)
+		f.g.Expect(apierrors.IsNotFound(err) || dv.DeletionTimestamp != nil).To(BeTrue(), gone)
+	}
+}
+
+func verbs(ns, name string) []string {
+	var out []string
+	for _, c := range callsFor(ns, name) {
+		out = append(out, c.Verb)
+	}
+	return out
+}
+
+func count(list []string, v string) int {
+	n := 0
+	for _, s := range list {
+		if s == v {
+			n++
+		}
+	}
+	return n
+}

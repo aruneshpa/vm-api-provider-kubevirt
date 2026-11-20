@@ -1,0 +1,68 @@
+// © Broadcom. All Rights Reserved.
+// The term “Broadcom” refers to Broadcom Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: Apache-2.0
+
+package kubevirtmachine
+
+import (
+	"math/rand"
+	"strings"
+	"testing"
+)
+
+const uid = "11111111-2222-3333-4444-555555555555"
+
+func TestNamesAreDNSLabelsAndStable(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	alphabet := "abcXYZ019-._~é漢 "
+	for i := 0; i < 2000; i++ {
+		n := 1 + rng.Intn(120)
+		var b strings.Builder
+		for j := 0; j < n; j++ {
+			b.WriteString(string([]rune(alphabet)[rng.Intn(len([]rune(alphabet)))]))
+		}
+		raw := b.String()
+		vm := vmNameFor("m"+raw, uid)
+		names := []string{vm, bootDiskName(vm, uid), dataDiskName(vm, uid, raw), cloudInitSecretName(vm, uid),
+			sshSecretName(vm, uid), kubevirtIfaceName("x" + raw), kubevirtDiskVolumeName(raw)}
+		for _, got := range names {
+			if !isDNSLabel(got) {
+				t.Fatalf("not a DNS label: %q (from %q)", got, raw)
+			}
+		}
+		if dataDiskName(vm, uid, raw) != dataDiskName(vm, uid, raw) {
+			t.Fatal("unstable")
+		}
+	}
+}
+
+func TestNamingEdgeCases(t *testing.T) {
+	long := strings.Repeat("a", 63)
+	vm := vmNameFor(long, uid)
+	if vm != long {
+		t.Fatalf("a valid 63-character name is kept: %q", vm)
+	}
+	boot, data := bootDiskName(vm, uid), dataDiskName(vm, uid, "data")
+	if boot == data || boot == vm || data == vm {
+		t.Fatalf("suffixes collide on a 63-character VM name: %q %q", boot, data)
+	}
+	if dataDiskName("vm", uid, "boot") == bootDiskName("vm", uid) {
+		t.Fatal("a data disk named boot collides with the boot disk")
+	}
+	if dataDiskName("vm", uid, "Data_1") == dataDiskName("vm", uid, "data-1") {
+		t.Fatal("names that sanitize alike collide")
+	}
+	if got := dataDiskName("vm", uid, "data"); got != "vm-disk-data" {
+		t.Fatalf("a clean name is kept readable: %q", got)
+	}
+	if got := vmNameFor("web.01", uid); !isDNSLabel(got) || !strings.HasPrefix(got, "web-01-") {
+		t.Fatalf("a dotted name is sanitized and hashed: %q", got)
+	}
+}
+
+func TestDeterministicMAC(t *testing.T) {
+	a, b := deterministicMAC(uid, "eth0"), deterministicMAC(uid, "eth1")
+	if a == b || a != deterministicMAC(uid, "eth0") || !strings.HasPrefix(a, "02:") {
+		t.Fatalf("MACs must be stable, distinct and locally administered: %s %s", a, b)
+	}
+}

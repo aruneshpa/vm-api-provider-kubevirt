@@ -1,0 +1,56 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  labels:
+    infrastructure.kubevirt.vm-api.io/machine: mini
+    vm-api.io/virtual-machine: mini
+  name: mini
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: infrastructure.kubevirt.vm-api.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: KubeVirtMachine
+    name: mini
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  instancetype:
+    kind: VirtualMachineClusterInstancetype
+    name: u1.small
+  preference:
+    kind: VirtualMachineClusterPreference
+    name: fedora
+  runStrategy: Always
+  template:
+    metadata:
+      labels:
+        infrastructure.kubevirt.vm-api.io/machine: mini
+        vm-api.io/virtual-machine: mini
+    spec:
+      domain:
+        devices:
+          disks:
+          - bootOrder: 1
+            disk: {}
+            name: boot
+          - disk: {}
+            name: cloudinit
+          interfaces:
+          - macAddress: 02:a4:38:24:3d:28
+            masquerade: {}
+            name: default
+        resources: {}
+      hostname: mini
+      networks:
+      - name: default
+        pod: {}
+      terminationGracePeriodSeconds: 180
+      volumes:
+      - dataVolume:
+          name: mini-boot
+        name: boot
+      - cloudInitNoCloud:
+          secretRef:
+            name: mini-cloudinit
+        name: cloudinit
+status: {}

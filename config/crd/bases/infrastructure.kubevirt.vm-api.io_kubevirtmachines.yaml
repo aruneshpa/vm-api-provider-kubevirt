@@ -1,0 +1,432 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  labels:
+    vm-api.io/v1alpha1: v1alpha1
+  name: kubevirtmachines.infrastructure.kubevirt.vm-api.io
+spec:
+  group: infrastructure.kubevirt.vm-api.io
+  names:
+    categories:
+    - vm-api
+    kind: KubeVirtMachine
+    listKind: KubeVirtMachineList
+    plural: kubevirtmachines
+    shortNames:
+    - kvm
+    singular: kubevirtmachine
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.annotations.vm-api\.io/virtual-machine
+      name: VM
+      type: string
+    - jsonPath: .status.powerState
+      name: Power
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="InfrastructureReady")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="InfrastructureReady")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.providerMetadata.kubevirt\.io/node
+      name: Node
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          KubeVirtMachine backs a vm-api.io VirtualMachine with a KubeVirt
+          VirtualMachine in the same namespace.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              KubeVirtMachineSpec holds settings that only KubeVirt has. Every field is
+              optional, and the controller never writes any of them: the resolved desired
+              state is the kubevirt.io VirtualMachine this object owns, which is fully
+              inspectable. Portable settings live on the vm-api.io VirtualMachine.
+            properties:
+              cloudInitDataSource:
+                description: CloudInitDataSource is the cloud-init datasource. Defaults
+                  to NoCloud.
+                enum:
+                - NoCloud
+                - ConfigDrive
+                type: string
+              evictionStrategy:
+                description: EvictionStrategy is passed through to KubeVirt.
+                enum:
+                - None
+                - LiveMigrate
+                - LiveMigrateIfPossible
+                - External
+                type: string
+              failureDomainTopologyKey:
+                description: |-
+                  FailureDomainTopologyKey is the node label spec.failureDomain selects
+                  on. Defaults to topology.kubernetes.io/zone.
+                type: string
+              instancetypeKind:
+                description: |-
+                  InstancetypeKind is the kind spec.instanceType.name resolves to.
+                  Defaults to VirtualMachineClusterInstancetype.
+                enum:
+                - VirtualMachineClusterInstancetype
+                - VirtualMachineInstancetype
+                type: string
+              interfaces:
+                description: Interfaces overrides KubeVirt settings per portable interface.
+                items:
+                  description: InterfaceOverride carries KubeVirt-only settings for
+                    one portable interface.
+                  properties:
+                    binding:
+                      description: |-
+                        Binding overrides the default: Masquerade on the pod network, Bridge on
+                        a NetworkAttachmentDefinition.
+                      enum:
+                      - Masquerade
+                      - Bridge
+                      type: string
+                    macAddress:
+                      description: MACAddress overrides the deterministic MAC the
+                        provider generates.
+                      pattern: ^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$
+                      type: string
+                    model:
+                      description: Model is the emulated NIC model, for example virtio
+                        or e1000e.
+                      type: string
+                    name:
+                      description: |-
+                        Name is the portable interface name in the VirtualMachine's
+                        spec.network.interfaces.
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: NodeSelector adds node selection beyond failureDomain.
+                type: object
+              preference:
+                description: |-
+                  Preference names a KubeVirt preference. When omitted, the boot image's
+                  DataSource default-preference labels are used, if any.
+                properties:
+                  kind:
+                    description: Kind defaults to VirtualMachineClusterPreference.
+                    enum:
+                    - VirtualMachineClusterPreference
+                    - VirtualMachinePreference
+                    type: string
+                  name:
+                    description: Name of the preference.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              priorityClassName:
+                description: PriorityClassName is passed through to the virt-launcher
+                  pod.
+                type: string
+              runStrategy:
+                description: RunStrategy is used while the machine is powered on.
+                  Defaults to Always.
+                enum:
+                - Always
+                - RerunOnFailure
+                type: string
+              sshKeyPropagation:
+                description: SSHKeyPropagation selects how sshPublicKeys reach the
+                  guest.
+                properties:
+                  method:
+                    description: Method defaults to the one matching spec.cloudInitDataSource.
+                    enum:
+                    - NoCloud
+                    - ConfigDrive
+                    - QemuGuestAgent
+                    type: string
+                  users:
+                    description: Users receive the keys when Method is QemuGuestAgent.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+                x-kubernetes-validations:
+                - message: QemuGuestAgent propagation requires at least one user
+                  rule: '!has(self.method) || self.method != ''QemuGuestAgent'' ||
+                    (has(self.users) && size(self.users) > 0)'
+              terminationGracePeriodSeconds:
+                description: |-
+                  TerminationGracePeriodSeconds bounds a TrySoft shutdown before KubeVirt
+                  forces it. Defaults to 180.
+                format: int64
+                minimum: 0
+                type: integer
+              tolerations:
+                description: Tolerations are passed through to the virt-launcher pod.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict). Zero and
+                        negative values will be treated as 0 (evict immediately) by the system.
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+            x-kubernetes-validations:
+            - message: sshKeyPropagation.method must match cloudInitDataSource
+              rule: '!has(self.sshKeyPropagation) || !has(self.sshKeyPropagation.method)
+                || self.sshKeyPropagation.method == ''QemuGuestAgent'' || self.sshKeyPropagation.method
+                == (has(self.cloudInitDataSource) ? self.cloudInitDataSource : ''NoCloud'')'
+          status:
+            description: |-
+              KubeVirtMachineStatus is the observed state. The fields addresses,
+              powerState, providerID, providerMetadata and conditions are the vm-api.io
+              status contract, read by the core controller.
+            properties:
+              addresses:
+                items:
+                  description: |-
+                    Address is an observed network address, on the contract path
+                    status.addresses.
+                  properties:
+                    address:
+                      type: string
+                    interface:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - address
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              consecutiveFailures:
+                format: int32
+                type: integer
+              disks:
+                items:
+                  description: DiskStatus records one disk the provider manages.
+                  properties:
+                    capacityGiB:
+                      format: int64
+                      type: integer
+                    dataVolume:
+                      description: DataVolume is the CDI DataVolume (and PVC) name.
+                      type: string
+                    name:
+                      description: Name is the portable disk name, or "boot".
+                      type: string
+                    phase:
+                      description: Phase is the DataVolume phase.
+                      type: string
+                    pvcUID:
+                      description: |-
+                        PVCUID is the UID of the provisioned PVC. Once recorded, a PVC with a
+                        different UID is never accepted as this disk.
+                      type: string
+                    requestedGiB:
+                      format: int64
+                      type: integer
+                    retained:
+                      description: Retained marks a disk removed from the spec and
+                        kept.
+                      type: boolean
+                  required:
+                  - dataVolume
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              effectiveFirmware:
+                description: EffectiveFirmware is BIOS or UEFI as last observed on
+                  a running VMI.
+                type: string
+              firstBootTime:
+                description: FirstBootTime is when a VMI first reached Running.
+                format: date-time
+                type: string
+              interfaces:
+                items:
+                  description: InterfaceStatus maps a portable interface to its KubeVirt
+                    counterpart.
+                  properties:
+                    kubevirtName:
+                      type: string
+                    mac:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - kubevirtName
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              lastFailure:
+                type: string
+              nextAttempt:
+                format: date-time
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              powerState:
+                type: string
+              providerID:
+                type: string
+              providerMetadata:
+                additionalProperties:
+                  type: string
+                type: object
+              rejectedAt:
+                format: date-time
+                type: string
+              rejectedInputsHash:
+                description: |-
+                  RejectedInputsHash is the hash of the last payload the platform
+                  rejected as invalid. It is not re-sent until it changes or RejectedAt
+                  is old enough.
+                type: string
+              vmName:
+                description: VMName is the kubevirt.io VirtualMachine this object
+                  owns.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
