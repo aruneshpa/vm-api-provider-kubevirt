@@ -1,0 +1,18 @@
+# Emulated arm64 only. KubeVirt v1.10 forces CPU model host-passthrough on
+# arm64 and admission rejects any other, but host-passthrough needs KVM. This
+# hook sidecar rewrites the libvirt domain just before it is defined, asking
+# QEMU for its maximum emulated CPU instead. A machine opts in with:
+#
+#   spec:
+#     templateAnnotations:
+#       hooks.kubevirt.io/hookSidecars: '[{"args":["--version","v1alpha2"],"configMap":{"name":"tcg-cpu-hook","key":"hook.sh","hookPath":"/usr/bin/onDefineDomain"}}]'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tcg-cpu-hook
+  namespace: team-a
+data:
+  hook.sh: |
+    #!/bin/sh
+    # Called as: onDefineDomain --vmi <json> --domain <xml>; prints the domain.
+    echo "$4" | sed -e "s/mode=\"host-passthrough\"/mode=\"maximum\"/" -e "s/mode='host-passthrough'/mode='maximum'/"

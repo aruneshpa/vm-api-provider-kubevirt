@@ -9,3 +9,6 @@ spec:
     vmStateStorageClass: standard
     developerConfiguration:
       useEmulation: USE_EMULATION
+      # The emulated profile uses a hook sidecar to replace host-passthrough
+      # (see manifests/tcg-cpu-hook.yaml); the full profile removes this.
+      featureGates: [Sidecar]

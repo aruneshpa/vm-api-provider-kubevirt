@@ -226,9 +226,15 @@ func TestCompleteVirtualMachine(t *testing.T) {
 		StringData: map[string]string{"user-data": userData},
 	})).To(Succeed())
 	Expect(c.Create(ctx, portableVM(pub))).To(Succeed())
-	Expect(c.Create(ctx, &kvmv1.KubeVirtMachine{ObjectMeta: metav1.ObjectMeta{
+	machine := &kvmv1.KubeVirtMachine{ObjectMeta: metav1.ObjectMeta{
 		Name: name, Namespace: ns, Annotations: map[string]string{kvmv1.AnnotationVirtualMachine: name},
-	}})).To(Succeed())
+	}}
+	if profile == "local-arm64" {
+		// Emulated arm64: replace host-passthrough (hack/e2e/manifests/tcg-cpu-hook.yaml).
+		machine.Spec.TemplateAnnotations = map[string]string{"hooks.kubevirt.io/hookSidecars": `[{"args":["--version","v1alpha2"],` +
+			`"configMap":{"name":"tcg-cpu-hook","key":"hook.sh","hookPath":"/usr/bin/onDefineDomain"}}]`}
+	}
+	Expect(c.Create(ctx, machine)).To(Succeed())
 
 	t.Run("reaches Ready with addresses", func(t *testing.T) {
 		waitPower(t, c, vmapi.PowerStateOn, "Running", 40*time.Minute)

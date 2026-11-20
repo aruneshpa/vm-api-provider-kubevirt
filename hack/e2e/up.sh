@@ -95,7 +95,8 @@ kubectl -n kube-system rollout status daemonset/kube-multus-ds --timeout=300s
 
 log "KubeVirt $KUBEVIRT_VERSION (useEmulation=$USE_EMULATION)"
 kubectl apply --server-side --force-conflicts -f "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/kubevirt-operator.yaml"
-sed "s/USE_EMULATION/$USE_EMULATION/" "$here/manifests/kubevirt-cr.yaml" | kubectl apply -f -
+sed -e "s/USE_EMULATION/$USE_EMULATION/" "$here/manifests/kubevirt-cr.yaml" |
+  { if [[ "$USE_EMULATION" != true ]]; then grep -v featureGates; else cat; fi; } | kubectl apply -f -
 
 log "CDI $CDI_VERSION"
 kubectl apply --server-side --force-conflicts -f "https://github.com/kubevirt/containerized-data-importer/releases/download/${CDI_VERSION}/cdi-operator.yaml"
@@ -144,6 +145,9 @@ sed -e "s|GUEST_IMAGE_SIZE|$GUEST_IMAGE_SIZE|" -e "s|GUEST_IMAGE|$GUEST_IMAGE|" 
     -e "s|CERT_CONFIGMAP|$certcm|" "$here/manifests/golden-image.yaml" |
   { if [[ -z "$certcm" ]]; then grep -v certConfigMap; else cat; fi; } | kubectl apply -f -
 kubectl apply -f "$here/manifests/tenant.yaml"
+if [[ "$USE_EMULATION" == true ]]; then
+  kubectl apply -f "$here/manifests/tcg-cpu-hook.yaml"
+fi
 kubectl -n golden-images wait dv/fedora --for=condition=Ready --timeout=1800s
 
 log "ready"

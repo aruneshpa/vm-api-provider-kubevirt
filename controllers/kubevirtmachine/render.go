@@ -107,7 +107,7 @@ func renderVM(in *intent, m *kvmv1.KubeVirtMachine, ri renderInputs) *kubevirtv1
 		Spec: kubevirtv1.VirtualMachineSpec{
 			RunStrategy: &runStrategy,
 			Template: &kubevirtv1.VirtualMachineInstanceTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: childLabels(in)},
+				ObjectMeta: metav1.ObjectMeta{Labels: childLabels(in), Annotations: m.Spec.TemplateAnnotations},
 				Spec:       spec,
 			},
 		},

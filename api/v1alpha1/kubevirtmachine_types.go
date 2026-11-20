@@ -234,6 +234,13 @@ type KubeVirtMachineSpec struct {
 
 	// CloudInitDataSource is the cloud-init datasource. Defaults to NoCloud.
 	CloudInitDataSource CloudInitDataSource `json:"cloudInitDataSource,omitempty"`
+
+	// +optional
+
+	// TemplateAnnotations are added to the VirtualMachineInstance template,
+	// for KubeVirt features driven by VMI annotations, such as hook sidecars.
+	// Changing them takes effect at the next start.
+	TemplateAnnotations map[string]string `json:"templateAnnotations,omitempty"`
 }
 
 // Address is an observed network address, on the contract path

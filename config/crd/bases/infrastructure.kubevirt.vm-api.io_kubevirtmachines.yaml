@@ -192,6 +192,14 @@ spec:
                 - message: QemuGuestAgent propagation requires at least one user
                   rule: '!has(self.method) || self.method != ''QemuGuestAgent'' ||
                     (has(self.users) && size(self.users) > 0)'
+              templateAnnotations:
+                additionalProperties:
+                  type: string
+                description: |-
+                  TemplateAnnotations are added to the VirtualMachineInstance template,
+                  for KubeVirt features driven by VMI annotations, such as hook sidecars.
+                  Changing them takes effect at the next start.
+                type: object
               terminationGracePeriodSeconds:
                 description: |-
                   TerminationGracePeriodSeconds bounds a TrySoft shutdown before KubeVirt

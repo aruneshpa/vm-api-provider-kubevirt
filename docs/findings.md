@@ -104,3 +104,16 @@ Found on the first rootful boot. KubeVirt's admission accepts `devices.tpm` on a
 - On arm64, `firmware.tpm`, like `firmware.secureBoot`, can only be verified in the `full` (x86) profile.
 
 A future improvement would be to report `UnsupportedByProvider` up front from the cluster's default architecture (`KubeVirt.status.defaultArchitecture`).
+
+## F18. Emulated arm64 needs a named CPU model
+
+KubeVirt's arm64 default CPU mode is `host-passthrough`, which libvirt cannot offer under TCG: `CPU mode 'host-passthrough' for aarch64 qemu domain on aarch64 host is not supported by hypervisor`. The provider's new sync-failure reporting (F17) named this error on the portable VM on the first attempt.
+
+The cluster-wide `cpuModel` setting does not help. KubeVirt v1.10 forces `host-passthrough` on arm64 (`pkg/defaults/arm64.go`), and admission rejects any other model ("currently, host-passthrough is the only model supported on Arm64"). **Stock KubeVirt therefore cannot run an arm64 guest without hardware virtualization**, which rules out every M1 and M2 Mac.
+
+The e2e harness gets around this with a supported KubeVirt mechanism, scoped to the test environment:
+
+- An `onDefineDomain` hook sidecar (feature gate `Sidecar`, `hack/e2e/manifests/tcg-cpu-hook.yaml`) rewrites `cpu mode="host-passthrough"` to `mode="maximum"` (QEMU `-cpu max`).
+- Machines opt in through the new KubeVirt-only field `KubeVirtMachine.spec.templateAnnotations`.
+
+Production clusters with KVM need none of this.
