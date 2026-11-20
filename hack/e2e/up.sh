@@ -113,6 +113,15 @@ kubectl apply -k "$here/deploy"
 kubectl -n vm-api-provider-kubevirt-system rollout restart deployment/vm-api-provider-kubevirt
 kubectl -n vm-api-provider-kubevirt-system rollout status deployment/vm-api-provider-kubevirt --timeout=300s
 
+# CDI learns how to claim storage from a StorageProfile per StorageClass. The
+# kind local-path provisioner is unknown to CDI, so its profile carries no
+# access mode and every DataVolume using the storage API would be rejected
+# (ErrClaimNotValid). Declaring it is the administrator's job, done here.
+log "CDI StorageProfile for the standard class"
+for _ in $(seq 1 30); do kubectl get storageprofile standard >/dev/null 2>&1 && break; sleep 2; done
+kubectl patch storageprofile standard --type merge \
+  -p '{"spec":{"claimPropertySets":[{"accessModes":["ReadWriteOnce"],"volumeMode":"Filesystem"}]}}'
+
 log "golden image ($GUEST_IMAGE, $GUEST_ARCH) and tenant namespace"
 kubectl create namespace golden-images --dry-run=client -o yaml | kubectl apply -f -
 certcm=""

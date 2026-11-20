@@ -112,7 +112,7 @@ kind: VirtualMachine
 metadata: {name: web, namespace: team-a}
 spec:
   infrastructureRef: {apiGroup: infrastructure.kubevirt.vm-api.io, kind: KubeVirtMachine, name: web}
-  instanceType: {resources: {cpus: 2, memory: 1536Mi}}
+  instanceType: {resources: {cpus: 2, memory: 2Gi}}   # the Fedora preference requires 2Gi
   firmware: {type: UEFI, tpm: true}            # add secureBoot: true on x86 (level 3)
   bootDisk:
     source: {image: {apiGroup: cdi.kubevirt.io, kind: DataSource, name: fedora}}
@@ -230,6 +230,7 @@ Emulation proves correctness. It does not prove performance, and it cannot test 
 | Symptom | Look at |
 |---|---|
 | `ImagePullBackOff` / `x509: certificate signed by unknown authority` | TLS interception: see "If your network intercepts TLS" above |
+| `Provisioning: … no accessMode specified in StorageProfile` | the StorageClass's CDI StorageProfile needs `claimPropertySets` (see findings F13); `make e2e-up` patches `standard` |
 | Machine stuck at `Provisioning` | `kubectl -n team-a get dv` and the `importer-*` / `cdi-*` pod logs; the golden image may still be importing |
 | `WaitingForCapacity` | `kubectl describe vmi` / the virt-launcher pod; usually not enough memory in the Podman machine |
 | `ReferenceNotFound` / `InvalidConfiguration` | the condition message names the field and the missing object |

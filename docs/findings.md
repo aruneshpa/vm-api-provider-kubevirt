@@ -1,0 +1,89 @@
+# Findings
+
+This file records where satisfying the VM API contract on KubeVirt took a real design decision, and what real runs found. Read it before changing the provider.
+
+Verified against KubeVirt v1.10.0, CDI v1.66.1, Kubernetes v1.34 (kind), and the VM API at `feature/kubevirt-provider`.
+
+## F1. The core did not see provider changes after readiness (fixed in the core)
+
+The VM API core watched only `VirtualMachine`, and it stopped polling once the provider reported ready with an address. After that point, a power-off finishing or an address changing never reached the portable object until a full resync. The Proxmox provider worked around this with a "nudge" annotation.
+
+This provider needs no workaround. The core now adds a metadata-only watch on each provider kind it adopts, and maps events through its owner reference. The core still imports no provider types. That is VM API commit `3beff36`, and its envtest fails before the fix and passes after it. The e2e power transitions are asserted on the portable object, with no edits to it.
+
+## F2. A mistyped `infrastructureRef` was destructive (fixed in the core)
+
+Deleting a portable VM used to delete whatever object its `infrastructureRef` named. The core now deletes a provider object only when one of these holds:
+
+- it controls the object by UID, or
+- the object is mutually linked and not yet controlled by anything.
+
+That is the same commit as F1.
+
+## F3. Host names must be DNS labels, so an FQDN is split
+
+The KubeVirt VMI `hostname` field is validated as a DNS-1123 label (`vmi-create-admitter.go`). So:
+
+- The first label of `network.hostName` becomes the VMI host name, which cloud-init receives as `local-hostname`.
+- The full name is written as cloud-config `fqdn` (with `manage_etc_hosts`), but only when the provider generates the user-data.
+- With user-supplied user-data, the domain part is reported as `UnsupportedByProvider`, because rewriting a user's cloud-config is not this provider's call.
+
+## F4. A cloud-init volume must carry user-data, and network-data needs its own reference
+
+KubeVirt rejects a NoCloud or ConfigDrive volume that has neither user-data nor network-data. It also reads network-data only when `networkDataSecretRef` is set. So:
+
+- The derived Secret always has a `userdata` key, holding `#cloud-config {}` when nothing else is needed.
+- Both references point at that Secret.
+
+KubeVirt reads only fixed key names (`userdata`/`userData`, `networkdata`/`networkData`), so the user's Secret is copied into the derived one rather than referenced.
+
+## F5. `inferFromVolume` and server-side apply do not mix
+
+KubeVirt clears `instancetype.inferFromVolume` after applying it, so an SSA would re-assert the field on every reconcile. The provider instead reads the boot DataSource's `instancetype.kubevirt.io/default-instancetype` and `default-preference` labels itself, and writes explicit matchers.
+
+## F6. `Soft` power-off cannot be expressed
+
+KubeVirt always forces a stop after the grace period. A request to "fail if the guest refuses" therefore leaves the machine running, with `UpToDate=False/UnsupportedByProvider`. A hard kill the user ruled out would be worse. The AWS provider approximated `Soft` as `TrySoft`; this provider deliberately does not.
+
+## F7. Suspend is pause
+
+`Suspended` maps to the VMI pause subresource, which freezes the vCPUs but keeps the virt-launcher pod, its memory, and the node reservation. Only a `PausedByUser` pause is ever undone. `PausedIOError` is reported as such, and `PausedByMigrationMonitor` as `Migrating`. From a machine that is off, `Suspended` does not boot the guest just to freeze it.
+
+## F8. Data must not be lost to garbage collection or re-creation
+
+- **No `dataVolumeTemplates`.** Disks are standalone DataVolumes, because `dataVolumeTemplates` are deleted with the `kubevirt.io` VM.
+- **No owner reference on a disk that must survive.** A disk with `deleteOnTermination: false` carries none, so `kubectl delete --cascade=foreground` on the `KubeVirtMachine` cannot reach it. The UID annotation still marks the disk as the machine's.
+- **Removed disks are kept.** A disk removed from the spec is detached and retained. A list edit never destroys data.
+- **Pinned PVC UID.** The PVC's UID is pinned once bound. A replaced PVC, which CDI re-creates from a live DataVolume, is `DiskLost`, never silently a fresh copy of the image.
+
+## F9. Hard stop ordering
+
+Applying `runStrategy: Halted` first starts a graceful stop with the VMI's 180 s grace period. A later `stop{gracePeriod: 0}` guarded on "not terminating" would then be skipped. So the hard stop is issued before the apply, and the guard is "VMI active and its grace period is not already 0".
+
+## F10. CDI authorizes clones as the provider
+
+A tenant who can create a DataSource could point it at any PVC the provider can clone. The provider therefore refuses a DataSource whose data lives outside the machine's namespace, unless that namespace is listed in `--image-source-namespaces`. The e2e harness exercises this for real: the golden image lives in `golden-images`, and the provider holds `datavolumes/source` only there.
+
+## F11. Environment: TLS-intercepting networks
+
+On a network with a TLS-intercepting proxy, the Mac trusts the proxy's CA, but the kind node and CDI's importer do not. Image pulls then fail with `x509: certificate signed by unknown authority`. The harness installs an optional `EXTRA_CA_FILE` into the node, restarts containerd, and passes the CA to CDI through `certConfigMap`.
+
+## F12. envtest has no garbage collector and no PVC-protection controller
+
+Foreground deletion and the `kubernetes.io/pvc-protection` finalizer never complete in envtest, so the tests play those controllers explicitly. Do not read a stuck deletion in envtest as a provider bug.
+
+## F13. CDI needs a StorageProfile that names an access mode
+
+The portable API has no access-mode field, and it should not have one, so the provider creates DataVolumes through CDI's `storage` API and leaves the claim shape to CDI. CDI takes that shape from the StorageProfile of the StorageClass. For a provisioner CDI does not recognize, such as kind's local-path, the profile is empty, and every DataVolume is rejected with `ErrClaimNotValid: no accessMode specified in StorageProfile`.
+
+That is an administrator's setting, and the e2e harness sets it:
+
+```sh
+kubectl patch storageprofile standard --type merge \
+  -p '{"spec":{"claimPropertySets":[{"accessModes":["ReadWriteOnce"],"volumeMode":"Filesystem"}]}}'
+```
+
+The provider now copies CDI's condition message into `InfrastructureReady=False/Provisioning`, so the reason appears on the portable VM and not only on the DataVolume.
+
+## F14. The readiness gate must not need leadership
+
+The runnable that waits for the KubeVirt and CDI APIs also backs the readiness probe. As a leader-only runnable, it never ran on a standby replica, so a rolling update never completed: the new pod stayed not-ready forever. It now runs on every replica. Only the controller it registers needs leadership.

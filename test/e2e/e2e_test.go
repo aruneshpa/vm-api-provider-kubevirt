@@ -135,7 +135,7 @@ func runtimeCLI() string {
 }
 
 func portableVM(pubKey string) *vmapi.VirtualMachine {
-	mem := resource.MustParse("1536Mi")
+	mem := resource.MustParse("2Gi") // the Fedora preference requires 2Gi
 	secureBoot := profile == "full" // Secure Boot is x86-only in KubeVirt
 	return &vmapi.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},

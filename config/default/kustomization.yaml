@@ -1,8 +1,6 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../crd/vm-api/vm-api.io_virtualmachines.yaml
-  - ../crd/bases/infrastructure.kubevirt.vm-api.io_kubevirtmachines.yaml
-  - ../rbac/role.yaml
-  - ../rbac/role_binding.yaml
-  - ../manager/manager.yaml
+  - ../crd
+  - ../rbac
+  - ../manager

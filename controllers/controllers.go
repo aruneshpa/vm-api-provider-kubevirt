@@ -138,6 +138,11 @@ func (w *waiter) missingAPIs() string {
 	return missing
 }
 
+// NeedLeaderElection reports false: discovery and the readiness check run on
+// every replica, so a standby replica becomes ready and a rolling update can
+// complete. The controller it adds still runs only on the leader.
+func (w *waiter) NeedLeaderElection() bool { return false }
+
 // Start implements manager.Runnable.
 func (w *waiter) Start(ctx context.Context) error {
 	log := ctrl.Log.WithName("kubevirt-apis")
@@ -167,3 +172,6 @@ func (w *waiter) Start(ctx context.Context) error {
 		}
 	}
 }
+
+// NewWaiterForTest returns an unstarted waiter, for tests.
+func NewWaiterForTest() interface{ NeedLeaderElection() bool } { return &waiter{} }

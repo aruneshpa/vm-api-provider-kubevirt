@@ -116,6 +116,14 @@ func (r *Reconciler) reconcileDisks(ctx context.Context, in *intent, m *kvmv1.Ku
 				if dv.Status.Progress != "" && dv.Status.Progress != "N/A" {
 					out.BootMessage += " (" + string(dv.Status.Progress) + ")"
 				}
+				// CDI explains a stuck DataVolume in its conditions, not its
+				// phase; surface that rather than a bare "waiting".
+				for _, c := range dv.Status.Conditions {
+					if c.Status != corev1.ConditionTrue && c.Message != "" && dv.Status.Phase != cdiv1.Succeeded {
+						out.BootMessage += ": " + c.Message
+						break
+					}
+				}
 			}
 			if err := r.reconcilePVC(ctx, in, m, d, res, &st, out, is); err != nil {
 				return nil, err
