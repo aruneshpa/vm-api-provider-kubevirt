@@ -87,3 +87,7 @@ The provider now copies CDI's condition message into `InfrastructureReady=False/
 ## F14. The readiness gate must not need leadership
 
 The runnable that waits for the KubeVirt and CDI APIs also backs the readiness probe. As a leader-only runnable, it never ran on a standby replica, so a rolling update never completed: the new pod stayed not-ready forever. It now runs on every replica. Only the controller it registers needs leadership.
+
+## F15. A PVC may be legitimately replaced while it is provisioning
+
+Found on the first real clone. A cross-namespace clone, here from `golden-images` into `team-a`, is finished by CDI in the source namespace and then handed over by **re-creating** the target PVC (ObjectTransfer), so the PVC's UID changes once. The provider had pinned the UID as soon as the PVC was `Bound`, and it reported that normal hand-over as `DiskLost`. The UID is now pinned only after the DataVolume has `Succeeded`. From then on, a replaced PVC really is a lost disk. Regression test: `TestPVCReplacedWhileProvisioningIsNotLost`.

@@ -298,7 +298,11 @@ func (r *Reconciler) reconcilePVC(ctx context.Context, in *intent, m *kvmv1.Kube
 			"not accept a re-created disk as the original", d.Portable, d.DataVolume, pvc.UID, st.PVCUID)
 		return nil
 	}
-	if pvc.Status.Phase == corev1.ClaimBound && st.PVCUID == "" {
+	// Pin the PVC only once the DataVolume has succeeded. While it is still
+	// provisioning, CDI may legitimately replace the PVC object: a
+	// cross-namespace clone is finished in the source namespace and handed
+	// over by re-creating the PVC (ObjectTransfer), which changes its UID.
+	if pvc.Status.Phase == corev1.ClaimBound && st.PVCUID == "" && st.Phase == string(cdiv1.Succeeded) {
 		st.PVCUID = string(pvc.UID)
 	}
 	if q, ok := pvc.Status.Capacity[corev1.ResourceStorage]; ok {

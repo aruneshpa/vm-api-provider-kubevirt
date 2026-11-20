@@ -386,3 +386,47 @@ func count(list []string, v string) int {
 	}
 	return n
 }
+
+// TestPVCReplacedWhileProvisioningIsNotLost: CDI hands a cross-namespace
+// clone over by re-creating the PVC, so a PVC replaced before its DataVolume
+// succeeds is the normal path, not a lost disk.
+func TestPVCReplacedWhileProvisioningIsNotLost(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("xfer", nil), f.machine("xfer", true))
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(k8s.Get(ctx, f.key("xfer-boot"), &cdiv1.DataVolume{})).To(Succeed())
+	}).Should(Succeed())
+
+	// A bound PVC appears while the DataVolume is still cloning ...
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "xfer-boot", Namespace: f.ns},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}},
+		},
+	}
+	f.create(pvc)
+	pvc.Status.Phase = corev1.ClaimBound
+	f.g.Expect(k8s.Status().Update(ctx, pvc)).To(Succeed())
+	f.g.Consistently(func(g Gomega) {
+		for _, d := range f.getMachine(g, "xfer").Status.Disks {
+			g.Expect(d.PVCUID).To(BeEmpty(), "not pinned before the DataVolume succeeds")
+		}
+	}).Should(Succeed())
+
+	// ... and is replaced by the hand-over, then the import completes.
+	f.g.Expect(k8s.Delete(ctx, pvc)).To(Succeed())
+	f.g.Eventually(func(g Gomega) {
+		cur := &corev1.PersistentVolumeClaim{}
+		if err := k8s.Get(ctx, f.key("xfer-boot"), cur); apierrors.IsNotFound(err) {
+			return
+		}
+		cur.Finalizers = nil
+		g.Expect(k8s.Update(ctx, cur)).To(Succeed())
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("xfer-boot"), cur))).To(BeTrue())
+	}).Should(Succeed())
+	f.playCDI("xfer")
+	f.expectCondition("xfer", "InfrastructureReady", metav1.ConditionFalse, "Starting")
+}
