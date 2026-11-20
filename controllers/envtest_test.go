@@ -332,7 +332,7 @@ func callsFor(ns, name string) []kubevirt.Call {
 // TestDiscoveryRunsWithoutLeadership guards a rolling update: a standby
 // replica must report ready, so the API waiter must not need leadership.
 func TestDiscoveryRunsWithoutLeadership(t *testing.T) {
-	var w interface{ NeedLeaderElection() bool } = controllers.NewWaiterForTest()
+	w := controllers.NewWaiterForTest()
 	if w.NeedLeaderElection() {
 		t.Fatal("the API waiter must run on every replica")
 	}
