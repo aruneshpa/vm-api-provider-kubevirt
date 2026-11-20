@@ -47,6 +47,16 @@ if [[ "$PROFILE" == local-arm64 && "$runtime" == podman ]]; then
   fi
 fi
 
+# KubeVirt's virt-handler must create and chown the guest's tap device. A
+# rootless Podman machine refuses that ("failed to set up tun device, chown
+# ... operation not permitted"), so the VMI crashes on every start.
+if [[ "$runtime" == podman ]] && [[ "$(podman machine inspect --format '{{.Rootful}}' 2>/dev/null)" == false ]]; then
+  echo "The Podman machine is rootless; KubeVirt needs it rootful. Run:" \
+       "podman machine stop && podman machine set --rootful && podman machine start" \
+       "(undo later with --rootful=false; rootless containers are kept)" >&2
+  exit 1
+fi
+
 log "kind cluster $CLUSTER_NAME ($PROFILE, $runtime)"
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
   kind create cluster --name "$CLUSTER_NAME" --image "$KIND_NODE_IMAGE" \

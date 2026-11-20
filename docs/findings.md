@@ -91,3 +91,7 @@ The runnable that waits for the KubeVirt and CDI APIs also backs the readiness p
 ## F15. A PVC may be legitimately replaced while it is provisioning
 
 Found on the first real clone. A cross-namespace clone, here from `golden-images` into `team-a`, is finished by CDI in the source namespace and then handed over by **re-creating** the target PVC (ObjectTransfer), so the PVC's UID changes once. The provider had pinned the UID as soon as the PVC was `Bound`, and it reported that normal hand-over as `DiskLost`. The UID is now pinned only after the DataVolume has `Succeeded`. From then on, a replaced PVC really is a lost disk. Regression test: `TestPVCReplacedWhileProvisioningIsNotLost`.
+
+## F16. KubeVirt on Podman needs a rootful machine
+
+Found on the first boot. virt-handler creates and chowns a tap device for each guest NIC. On a rootless Podman machine that fails with `failed to set up tun device, chown /proc/self/fd/N: operation not permitted`, and the VMI crashes on every start. The provider reported it correctly as `InfrastructureReady=False/ProviderError`, along with KubeVirt's start-failure count. `hack/e2e/up.sh` now refuses a rootless machine and says how to switch.

@@ -30,7 +30,13 @@ No cluster is needed. envtest downloads a kube-apiserver and etcd. Stub CRDs sta
   podman machine start
   ```
 
-  A rootless machine is fine; the e2e harness was run on one.
+  The machine must be **rootful**. KubeVirt creates a tap device for each guest NIC, and a rootless machine refuses that, so every VMI crashes with `failed to set up tun device ... operation not permitted`. `make e2e-up` checks for this.
+
+  ```sh
+  podman machine stop && podman machine set --rootful && podman machine start
+  ```
+
+  Undo it later with `--rootful=false`. Your rootless containers and images are kept, but hidden while the machine is rootful.
 - Go 1.26, kubectl, and kind v0.33 or newer. The Makefile uses the kind pinned by the sibling `vm-api` checkout when it is present.
 - Network access to github.com, quay.io, ghcr.io and registry.k8s.io.
 
