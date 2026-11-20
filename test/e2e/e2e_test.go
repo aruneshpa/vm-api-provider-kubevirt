@@ -237,6 +237,7 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	Expect(c.Create(ctx, machine)).To(Succeed())
 
 	t.Run("reaches Ready with addresses", func(t *testing.T) {
+		RegisterTestingT(t)
 		waitPower(t, c, vmapi.PowerStateOn, "Running", 40*time.Minute)
 		Eventually(func(g Gomega) {
 			vm := getVM(g, c)
@@ -253,6 +254,7 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	})
 
 	t.Run("guest is configured as asked", func(t *testing.T) {
+		RegisterTestingT(t)
 		var out string
 		Eventually(func() error {
 			var err error
@@ -277,12 +279,18 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	})
 
 	t.Run("static address is reachable on the bridge network", func(t *testing.T) {
+		RegisterTestingT(t)
+		// A TCP connection from the kind node, which holds the bridge's
+		// gateway address, to the guest's SSH port on its static address:
+		// L2 over the Multus bridge and the guest's own network-config.
 		Eventually(func() (string, error) {
-			return run(t, runtimeCLI(), "exec", cluster+"-control-plane", "ping", "-c", "2", "-W", "3", guestIP)
-		}).WithTimeout(2 * time.Minute).WithPolling(10 * time.Second).Should(ContainSubstring(" 0% packet loss"))
+			return run(t, runtimeCLI(), "exec", cluster+"-control-plane", "bash", "-c",
+				"timeout 5 bash -c '</dev/tcp/"+guestIP+"/22' && echo reachable")
+		}).WithTimeout(2 * time.Minute).WithPolling(10 * time.Second).Should(ContainSubstring("reachable"))
 	})
 
 	t.Run("suspend and resume", func(t *testing.T) {
+		RegisterTestingT(t)
 		setPower(t, c, vmapi.PowerStateSuspended, vmapi.PowerOpModeTrySoft)
 		waitPower(t, c, vmapi.PowerStateSuspended, "Suspended", 5*time.Minute)
 		setPower(t, c, vmapi.PowerStateOn, vmapi.PowerOpModeTrySoft)
@@ -290,6 +298,7 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	})
 
 	t.Run("graceful power off and on", func(t *testing.T) {
+		RegisterTestingT(t)
 		setPower(t, c, vmapi.PowerStateOff, vmapi.PowerOpModeTrySoft)
 		waitPower(t, c, vmapi.PowerStateOff, "Stopped", 10*time.Minute)
 		Eventually(func(g Gomega) { g.Expect(getVM(g, c).Status.Addresses).To(BeEmpty()) }).
@@ -299,6 +308,7 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	})
 
 	t.Run("growth the storage class cannot do is reported, not ignored", func(t *testing.T) {
+		RegisterTestingT(t)
 		Eventually(func(g Gomega) {
 			vm := getVM(g, c)
 			vm.Spec.BootDisk.SizeGiB = ptr.To[int64](9)
@@ -312,6 +322,7 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	})
 
 	t.Run("hard power off", func(t *testing.T) {
+		RegisterTestingT(t)
 		setPower(t, c, vmapi.PowerStateOff, vmapi.PowerOpModeHard)
 		start := time.Now()
 		waitPower(t, c, vmapi.PowerStateOff, "Stopped", 3*time.Minute)
@@ -319,6 +330,7 @@ func TestCompleteVirtualMachine(t *testing.T) {
 	})
 
 	t.Run("delete retains the disk marked to survive", func(t *testing.T) {
+		RegisterTestingT(t)
 		Expect(c.Delete(ctx, &vmapi.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}})).To(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(apierrors.IsNotFound(c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &vmapi.VirtualMachine{}))).To(BeTrue())
