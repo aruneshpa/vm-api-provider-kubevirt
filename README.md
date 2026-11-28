@@ -12,7 +12,7 @@ namespace. That includes:
 - placement and tags
 - power control, including suspend
 
-The VM API core controller runs in the same process.
+By default, the VM API core controller runs in the same process. It can also run on its own (see below).
 
 ```text
 $ kubectl get virtualmachines.vm-api.io -n team-a -o wide
@@ -73,7 +73,11 @@ make image-build IMG=<registry>/vm-api-provider-kubevirt:<tag> && podman push <r
 kubectl apply -k config/default    # edit the image in config/manager/manager.yaml first
 ```
 
-The manager hosts the VM API core, so install **one provider per cluster**.
+By default, the manager also runs the VM API core. Exactly one core must run against a cluster's `vm-api.io` objects. If the core is deployed separately, for example because several providers share the cluster, install the provider without it:
+
+```sh
+kubectl apply -k config/provider-only    # --enable-vm-api-core=false; only the KubeVirtMachine CRD
+```
 
 ## Security notes
 

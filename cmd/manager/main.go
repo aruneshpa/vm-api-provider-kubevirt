@@ -45,13 +45,16 @@ func splitList(s string) []string {
 func main() {
 	var (
 		metricsAddr, probeAddr, watchNamespaces, imageNamespaces string
-		leaderElect                                              bool
+		leaderElect, enableCore                                  bool
 		syncPeriod                                               time.Duration
 		maxConcurrent                                            int
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", `The metrics endpoint address; "0" disables it.`)
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The health probe endpoint address.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election.")
+	flag.BoolVar(&enableCore, "enable-vm-api-core", true,
+		"Run the vm-api.io core controller in this process. Set false when the core runs as its own "+
+			"deployment; exactly one core must run against a cluster's vm-api.io objects.")
 	flag.DurationVar(&syncPeriod, "sync-period", 10*time.Minute, "The full resync period.")
 	flag.IntVar(&maxConcurrent, "max-concurrent-reconciles", 4, "Parallel KubeVirtMachine reconciles.")
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
@@ -100,6 +103,7 @@ func main() {
 	if err := controllers.AddToManager(mgr, controllers.Options{
 		ImageSourceNamespaces:   splitList(imageNamespaces),
 		MaxConcurrentReconciles: maxConcurrent,
+		SkipCore:                !enableCore,
 	}); err != nil {
 		log.Error(err, "unable to add controllers")
 		os.Exit(1)
@@ -109,7 +113,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Info("starting the manager")
+	log.Info("starting the manager", "vmAPICore", enableCore)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		log.Error(err, "the manager stopped")
 		os.Exit(1)

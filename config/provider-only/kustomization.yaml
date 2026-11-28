@@ -1,0 +1,21 @@
+# The provider without the VM API core, for clusters where the core runs as its
+# own deployment and installs the vm-api.io CRD. Exactly one core must run
+# against a cluster's vm-api.io objects.
+#
+# The ClusterRole still carries the core's permissions on vm-api.io
+# VirtualMachines and KubeVirtMachines; the provider itself needs only get,
+# list and watch on vm-api.io VirtualMachines.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../crd/bases
+  - ../rbac
+  - ../manager
+patches:
+  - target:
+      kind: Deployment
+      name: vm-api-provider-kubevirt
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --enable-vm-api-core=false

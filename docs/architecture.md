@@ -86,7 +86,7 @@ The VM API core controller is generic and never imports provider types. It adopt
 flowchart LR
     subgraph POD["Deployment vm-api-provider-kubevirt, one replica, leader election"]
         direction TB
-        CORE["core controller: vm-api-virtualmachine"]
+        CORE["core controller: vm-api-virtualmachine, optional, --enable-vm-api-core"]
         WAIT["API waiter: runs on every replica, backs readyz"]
         PC["controller: kubevirtmachine"]
         WAIT -- "registers once KubeVirt and CDI APIs are served" --> PC
@@ -96,11 +96,26 @@ flowchart LR
 
 | Piece | Code | Notes |
 |---|---|---|
-| Manager binary | `cmd/manager/main.go` | Flags: `--leader-elect`, `--watch-namespaces`, `--image-source-namespaces`, `--max-concurrent-reconciles` (default 4), `--sync-period` (default 10m). |
-| VM API core controller | `vmcore.AddToManager`, from the VM API module | Runs **in the provider's process**. See §13.2. |
+| Manager binary | `cmd/manager/main.go` | Flags: `--leader-elect`, `--enable-vm-api-core` (default true), `--watch-namespaces`, `--image-source-namespaces`, `--max-concurrent-reconciles` (default 4), `--sync-period` (default 10m). |
+| VM API core controller | `vmcore.AddToManager`, from the VM API module | **Optional.** By default it is bundled into the provider's process (`config/default`), for a one-step install. With `--enable-vm-api-core=false` (`config/provider-only`), the provider runs alone, alongside a core deployed on its own. Either way, exactly one core must run against a cluster's `vm-api.io` objects. See §3.1. |
 | API waiter | `controllers/controllers.go:waiter` | Polls discovery every 10 s for `virtualmachines.kubevirt.io`, `virtualmachineinstances.kubevirt.io` and `datavolumes.cdi.kubevirt.io`, then registers the provider controller. Until then, `/readyz` fails and names what is missing. It runs on every replica, so a standby becomes ready (F14). |
 | KubeVirtMachine controller | `controllers/kubevirtmachine/` | Code layout: `intent` reads, `resolve` checks references, `disks`, `render` (a pure function), `controller` (apply and power), `observe`, `conditions`, `delete`. |
 | CRD | `config/crd/bases/infrastructure.kubevirt.vm-api.io_kubevirtmachines.yaml` | `KubeVirtMachine`, short name `kvm`, category `vm-api` |
+
+### 3.1 Where the core runs
+
+The VM API core is a separate controller with its own binary in the VM API repository. Nothing in its design ties it to a provider's process. This repository offers two packagings:
+
+| Packaging | Install | Use when |
+|---|---|---|
+| Bundled, the default | `kubectl apply -k config/default`: the provider, the core, and both CRDs | This is the only provider in the cluster. |
+| Provider only | `kubectl apply -k config/provider-only`: the provider with `--enable-vm-api-core=false`, and only the `KubeVirtMachine` CRD | The core, and with it the `vm-api.io` CRD, is installed separately, for example because several providers share a cluster. |
+
+The core and the provider can run in different pods. The objects they act on cannot be split, though:
+- `infrastructureRef` has no namespace or cluster field, so the portable VM and its `KubeVirtMachine` must be in one namespace on one API server.
+- The `KubeVirtMachine` and the `kubevirt.io` VM it owns must also share a namespace.
+
+Running the portable objects in one cluster and the VMs in another would need either a provider that writes to a remote cluster, or a cross-cluster reference in the core's contract. Neither exists today (§13).
 
 Watches set up by the provider controller (`controller.go:SetupWithManager`):
 
@@ -192,7 +207,7 @@ A retained disk gets the label `…/retained-from=<machine>` on both its DataVol
 
 ## 5. Integration points with KubeVirt
 
-This is the complete list of what the provider reads or writes in KubeVirt, CDI and the storage and network APIs. It comes from the RBAC markers in `controller.go` and the code paths that use them. The ClusterRole also covers `events`, the leader-election `leases`, `KubeVirtMachines`, and the `vm-api.io` VirtualMachines that the in-process core needs (§10.1).
+This is the complete list of what the provider reads or writes in KubeVirt, CDI and the storage and network APIs. It comes from the RBAC markers in `controller.go` and the code paths that use them. The ClusterRole also covers `events`, the leader-election `leases`, `KubeVirtMachines`, and the `vm-api.io` VirtualMachines, including the permissions the bundled core needs (§10.1).
 
 | API | Verbs | Used for |
 |---|---|---|
@@ -249,29 +264,44 @@ Each reconcile of a `KubeVirtMachine` (`controller.go:reconcileNormal`) runs the
 
 ```mermaid
 flowchart TD
-    A["Get KubeVirtMachine. If it is being deleted, run the delete path"] --> B["Ensure finalizer"]
-    B --> C{"Mutual link with portable VM?"}
-    C -- no --> C1["InfrastructureReady=False NotLinked, ParentMissing or NotMutual; stop"]
-    C -- yes --> D["readIntent: portable spec plus KubeVirtMachine spec, into an intent. Never fails; records Invalid and Unsupported"]
-    D --> E["Get kubevirt.io VM and VMI. A VM it does not own is a NameConflict; nothing is taken over"]
-    E --> F["applyObservedPower: Soft refused while running? Suspend blocked while off?"]
-    F --> G["resolve: DataSource and namespace allowlist, snapshot, NAD, instancetype, preference, StorageClass, user Secrets"]
-    G --> H["reconcileDisks: create missing DataVolumes, adopt or conflict, pin PVC UID, grow, set VAC, retain removed disks"]
-    H --> H2["Attach rule: a disk this machine cannot use, because its DataVolume is foreign or its create was refused, is never attached. It blocks only if the VM must name it: at creation, or when it is already attached"]
-    H2 --> I{"Blocked? A blocking issue from intent or resolve: Invalid, Unauthorized, ReferenceNotFound, NameConflict on the VM. Or an unusable disk the VM must name, or DiskLost"}
-    I -- yes --> R["skip writes to the VM"]
+    A["Get KubeVirtMachine; if deleting, run the delete path"] --> B["Ensure finalizer"]
+    B --> C{"Mutually linked?"}
+    C -- no --> C1["InfrastructureReady=False; stop"]
+    C -- yes --> D["readIntent: Invalid and Unsupported recorded, never fails"]
+    D --> E["Get kubevirt.io VM and VMI; foreign VM is a NameConflict"]
+    E --> F["applyObservedPower"]
+    F --> G["resolve references"]
+    G --> H["reconcileDisks"]
+    H --> H2["Attach rule, see below"]
+    H2 --> I{"Blocked?"}
     I -- no --> J["ensureSecrets"]
-    J --> J2{"Did ensureSecrets itself find a blocking issue? For example a foreign Secret under the derived name"}
-    J2 -- yes --> R
-    J2 -- no --> K["renderVM: a pure function"]
-    K --> L["powerBeforeApply: hard stop, or unpause before a graceful stop"]
+    J --> J2{"Secret conflict?"}
+    J2 -- no --> K["renderVM, a pure function"]
+    K --> L["powerBeforeApply"]
     L --> M["server-side apply of the kubevirt.io VM"]
-    M --> N["powerAfterApply: pause or unpause"]
-    N --> R
-    R --> O["Lag checks: desiredGeneration, RestartRequired, imperative-op backoff"]
-    O --> P["observe, then set status: contract fields and InfrastructureReady and UpToDate"]
-    P --> Q["Requeue: at nextAttempt if backing off, after 30 s if not Ready or not UpToDate, otherwise only on events"]
+    M --> N["powerAfterApply"]
+    I -- yes --> O
+    J2 -- yes --> O
+    N --> O["Lag checks: desiredGeneration, RestartRequired, backoff"]
+    O --> P["observe, then write status"]
+    P --> Q["Requeue"]
 ```
+
+The steps in more detail:
+- **Stop when not linked.** Without a mutual link, `InfrastructureReady=False` reports `NotLinked`, `ParentMissing` or `NotMutual`, and nothing else happens.
+- **`readIntent`** combines the portable spec and the `KubeVirtMachine` spec into an intent.
+- **`applyObservedPower`** settles two cases that depend on the running state: a Soft power-off is refused while the VM runs, and `Suspended` is blocked while it is off.
+- **`resolve`** checks the DataSource and the namespace allowlist, the snapshot, the NAD, the instancetype and preference, the StorageClass, and the user's Secrets.
+- **`reconcileDisks`** creates missing DataVolumes, adopts its own or reports a conflict, pins PVC UIDs, grows disks, sets the VAC, and retains removed disks.
+- **Attach rule.** A disk this machine cannot use is never attached. That is a disk whose DataVolume belongs to someone else, or whose create was refused. It blocks the apply only if the VM must name it: at creation, or when it is already attached. A day-2 disk is just left out.
+- **Blocked** means one of:
+  - a blocking issue from intent or resolve (`InvalidConfiguration`, `Unauthorized`, `ReferenceNotFound`, or a `NameConflict` on the VM);
+  - an unusable disk the VM must name;
+  - `DiskLost`.
+- **Secret conflict** means `ensureSecrets` itself found a blocking issue, for example a foreign Secret under the derived name.
+- **On a block, the provider writes nothing to the VM**, but status is still observed and written.
+- **`powerBeforeApply`** issues a hard stop, or unpauses before a graceful stop. **`powerAfterApply`** pauses or unpauses.
+- **Requeue** happens at `nextAttempt` while backing off, after 30 s while not `Ready` or not `UpToDate`, and otherwise only on events.
 
 The loop has these properties:
 - **Level-triggered and idempotent.** Every imperative operation is decided from observed state, so a lost status write never repeats it (`powerBeforeApply`).
@@ -336,16 +366,16 @@ sequenceDiagram
     participant KV as KubeVirt and CDI
 
     U->>C: delete the vm-api.io VirtualMachine
-    C->>C: mayDeleteProvider? Yes if it controls the KubeVirtMachine by UID, or the two are mutually linked and the KubeVirtMachine has no controller
+    Note over C: mayDeleteProvider: it controls the KubeVirtMachine by UID,<br/>or they are mutually linked and it has no controller
     C->>P: delete KubeVirtMachine, held by the provider's finalizer
     P->>KV: foreground-delete the kubevirt.io VM
     loop every 2 s until the VM and VMI are gone
         P->>KV: get the VM and VMI
     end
     P->>KV: delete owned DataVolumes, which are deleteOnTermination true and not retained
-    P->>KV: retain the others: drop owner ref and UID annotation, label retained-from on the DataVolume and PVC
+    P->>KV: retain the others: drop owner ref and UID annotation,<br/>label retained-from on DataVolume and PVC
     P->>P: delete the cloudinit and ssh Secrets, remove the finalizer
-    C->>C: KubeVirtMachine gone, so remove the finalizer, and the portable VM is gone
+    C->>C: KubeVirtMachine gone: remove the finalizer
 ```
 
 These rules hold during deletion:
@@ -493,7 +523,7 @@ The controller never writes any of these. The resolved desired state is the `kub
 The provider runs under one ClusterRole (`config/rbac/role.yaml`). Two points need a reviewer's attention:
 
 - **Secrets, cluster-wide:** get, create, update, patch and delete. The provider creates derived Secrets in every namespace it manages, and they hold a copy of the user's cloud-init data. Secrets are read **uncached** (`cmd/manager/main.go`), so the provider needs only `get` on them, not list or watch. `--watch-namespaces` narrows the caches, **but not the ClusterRole**. An administrator who wants namespace-scoped RBAC must swap in Roles by hand; no manifest does that today.
-- **The ClusterRole includes the VM API core's permissions**, because the core runs in-process. That covers `vm-api.io` VirtualMachines, and `delete` on `KubeVirtMachines`.
+- **The ClusterRole includes the VM API core's permissions**, for the bundled core. That covers writes to `vm-api.io` VirtualMachines, and `delete` on `KubeVirtMachines`. `config/provider-only` still carries them; trimming them for that mode is a follow-up. The provider controller itself needs only get, list and watch on `vm-api.io` VirtualMachines.
 
 The provider never creates pods, and it needs no `pods` access.
 
@@ -560,7 +590,7 @@ These act on the VMI, or are read-only, and do not edit the provider-owned VM fi
 These are listed so that reviewers do not have to find them.
 
 1. **The `vm` and `vms` short names collide.** Both CRDs declare them, the kinds share the name `VirtualMachine`, and the objects usually share a name. `kubectl get vm` resolves to KubeVirt with a warning. Proposal: drop the short names from the `vm-api.io` CRD. That is a one-line change in the VM API core, not yet made.
-2. **The core is embedded in the provider's manager**, so a cluster runs one provider. A second provider in the same cluster would run a second copy of the core. Running the core as its own Deployment is an open VM API design question.
+2. **Core packaging.** The core is bundled by default, which is a packaging choice, not a requirement (§3.1). To run several providers in one cluster, deploy the core on its own and every provider with `--enable-vm-api-core=false`. The VM API repository ships the core binary (`controller/main.go`) but no deployment manifests yet, and that binary has no leader election, so it should run as a single replica for now.
 3. **The ClusterRole is cluster-wide even with `--watch-namespaces`**, and it includes Secret writes (§10.1).
 4. **The provider is the sole writer of the atomic lists**, which rules out persistent hotplug and probably restore (§12.3). A possible answer is server-side apply on KubeVirt CRDs with `listType=map` keyed by `name`. That would need a KubeVirt API change.
 5. **arm64:**
@@ -569,6 +599,9 @@ These are listed so that reviewers do not have to find them.
 6. **It has never run on x86 or KVM.** The `full` profile in `hack/e2e/up.sh`, which adds Secure Boot and TPM, has not run. Nor have multi-node failure domains, live migration, VolumeAttributesClass, snapshot sources, ConfigDrive, guest-agent SSH, instancetype names, or tag labels. §9 has the per-row status.
 7. **Retained-disk re-adoption keys on name and fingerprint only** (§7.3).
 8. **The portable API has no restart operation.** A reboot is a power-off followed by a power-on.
+9. **No cross-cluster placement.** The portable VM, its `KubeVirtMachine` and the KubeVirt VM must all live in one cluster (§3.1). There are two possible future designs:
+   - The provider object stays local and the provider writes to a remote KubeVirt cluster, using a kubeconfig the provider holds. That keeps the core unchanged.
+   - The contract gains a cross-cluster reference, which the core would need a client for.
 
 ## 14. Design alternatives considered
 

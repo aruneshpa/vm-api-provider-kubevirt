@@ -38,6 +38,11 @@ type Options struct {
 
 	// DiscoveryInterval is how often missing KubeVirt APIs are polled for.
 	DiscoveryInterval time.Duration
+
+	// SkipCore leaves the vm-api.io core controller out of this manager, for
+	// clusters where the core runs as its own deployment. Exactly one core
+	// must run against a cluster's vm-api.io objects.
+	SkipCore bool
 }
 
 // requiredAPIs must be served before the provider controller starts: its
@@ -48,13 +53,15 @@ var requiredAPIs = []schema.GroupVersionResource{
 	{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"},
 }
 
-// AddToManager registers the vm-api.io core controller immediately, and the
-// KubeVirtMachine controller once the KubeVirt and CDI APIs are served. Until
-// then the readiness probe fails with a message saying what is missing,
-// rather than the manager crash-looping.
+// AddToManager registers the vm-api.io core controller immediately, unless
+// opts.SkipCore is set, and the KubeVirtMachine controller once the KubeVirt
+// and CDI APIs are served. Until then the readiness probe fails with a
+// message saying what is missing, rather than the manager crash-looping.
 func AddToManager(mgr ctrl.Manager, opts Options) error {
-	if err := vmcore.AddToManager(mgr); err != nil {
-		return fmt.Errorf("adding the vm-api.io core controller: %w", err)
+	if !opts.SkipCore {
+		if err := vmcore.AddToManager(mgr); err != nil {
+			return fmt.Errorf("adding the vm-api.io core controller: %w", err)
+		}
 	}
 
 	kv := opts.KubeVirt

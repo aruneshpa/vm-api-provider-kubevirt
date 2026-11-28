@@ -1,5 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+# The default install bundles the vm-api.io CRD with the provider's own.
+# config/provider-only installs only bases/, leaving the vm-api.io CRD to the
+# VM API core's installation.
 resources:
   - vm-api/vm-api.io_virtualmachines.yaml
-  - bases/infrastructure.kubevirt.vm-api.io_kubevirtmachines.yaml
+  - bases
