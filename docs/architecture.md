@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | `v1alpha1` prototype, for review. It has not been released or run in production. |
 | **Verified against** | KubeVirt v1.10.0, CDI v1.66.1, Multus v4.3.2, Kubernetes v1.34 (kind), VM API `feature/kubevirt-provider` |
-| **Provider commit** | `21de322` |
+| **Provider commit** | `f9d1c41` (code); see git log for doc-only updates |
 | **Audience** | KubeVirt maintainers and reviewers, and anyone evaluating where this sits relative to KubeVirt |
 
 This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F20) that supports it, so it can be checked. Where something has not been verified, the document says so.
