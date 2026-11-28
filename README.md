@@ -46,7 +46,7 @@ vm-api.io VirtualMachine ──infrastructureRef──▶ KubeVirtMachine ──
   - A disk removed from the spec is detached and kept.
   - A provisioned PVC that is replaced out of band is reported as `DiskLost`, and is never silently re-created from the image.
 
-The full mapping is in [docs/user-guide.md](docs/user-guide.md). The design is the spec at `vm-api/.sdd/specs/001-kubevirt-provider/`.
+The full mapping is in [docs/user-guide.md](docs/user-guide.md). [docs/architecture.md](docs/architecture.md) covers the rest for reviewers: integration points with KubeVirt, the reconcile loop, end-to-end workflows, what is supported and how far it has been verified, the security model, and known issues. The design is the spec at `vm-api/.sdd/specs/001-kubevirt-provider/`.
 
 ## Quick start
 
