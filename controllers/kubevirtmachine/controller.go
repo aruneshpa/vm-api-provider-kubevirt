@@ -263,7 +263,10 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 		return ctrl.Result{}, err
 	}
 	m.Status.Disks = disks.Statuses
-	if disks.DiskLost {
+	// Disk reconciliation can find blocking issues of its own: a DataVolume
+	// that belongs to someone else, or a create refused as unauthorized.
+	// The VM must not then be applied naming that disk.
+	if _, b := is.blockingIssue(); b || disks.DiskLost {
 		blocked = true
 	}
 
@@ -290,6 +293,11 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 		if err := r.ensureSecrets(ctx, in, m, res, &is); err != nil {
 			return ctrl.Result{}, err
 		}
+		// A derived Secret name taken by someone else blocks too: the VM
+		// would otherwise reference a Secret this machine does not control.
+		_, blocked = is.blockingIssue()
+	}
+	if !blocked {
 		fw := r.firmwareToRender(in, m, vm, &is)
 		desired := renderVM(in, m, renderInputs{
 			Instancetype:   res.Instancetype,

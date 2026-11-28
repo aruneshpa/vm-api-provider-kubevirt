@@ -430,3 +430,34 @@ func TestPVCReplacedWhileProvisioningIsNotLost(t *testing.T) {
 	f.playCDI("xfer")
 	f.expectCondition("xfer", "InfrastructureReady", metav1.ConditionFalse, "Starting")
 }
+
+// TestForeignDiskOrSecretBlocksTheVM: a DataVolume or Secret under a child's
+// name that belongs to someone else is a NameConflict, and the VM is not
+// created naming it.
+func TestForeignDiskOrSecretBlocksTheVM(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+
+	foreignDV := &cdiv1.DataVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "fdv-disk-data", Namespace: f.ns},
+		Spec: cdiv1.DataVolumeSpec{
+			Source:  &cdiv1.DataVolumeSource{Blank: &cdiv1.DataVolumeBlankImage{}},
+			Storage: &cdiv1.StorageSpec{},
+		},
+	}
+	f.create(foreignDV, f.vm("fdv", nil), f.machine("fdv", true))
+	m := f.expectCondition("fdv", "InfrastructureReady", metav1.ConditionFalse, "NameConflict")
+	f.g.Expect(condition(m, "InfrastructureReady").Message).To(ContainSubstring("DataVolume fdv-disk-data"))
+	f.g.Consistently(func(g Gomega) {
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("fdv"), &kubevirtv1.VirtualMachine{}))).To(BeTrue())
+	}).Should(Succeed())
+
+	foreignSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "fsec-cloudinit", Namespace: f.ns}}
+	f.create(foreignSecret, f.vm("fsec", nil), f.machine("fsec", true))
+	m = f.expectCondition("fsec", "InfrastructureReady", metav1.ConditionFalse, "NameConflict")
+	f.g.Expect(condition(m, "InfrastructureReady").Message).To(ContainSubstring("Secret fsec-cloudinit"))
+	f.g.Consistently(func(g Gomega) {
+		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("fsec"), &kubevirtv1.VirtualMachine{}))).To(BeTrue())
+	}).Should(Succeed())
+}
