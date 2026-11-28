@@ -48,6 +48,13 @@ linters:
     - path: zz_generated\..*\.go
       linters:
       - all
+    # The VM API core uses the same, older events API; the provider migrates
+    # with it. An inline nolint here flip-flops with nolintlint depending on
+    # the analysis cache, so the exclusion lives in config.
+    - path: controllers/controllers\.go
+      text: "SA1019: mgr.GetEventRecorderFor is deprecated"
+      linters:
+      - staticcheck
 
 issues:
   max-issues-per-linter: 0

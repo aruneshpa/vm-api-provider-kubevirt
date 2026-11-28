@@ -191,7 +191,9 @@ func (r *resolver) checkImageNamespace(ctx context.Context, ns string, ds *cdiv1
 			hopNS = ns
 		}
 		next := &cdiv1.DataSource{}
-		if err := r.c.Get(ctx, types.NamespacedName{Namespace: hopNS, Name: src.DataSource.Name}, next); err != nil {
+		// Read live: with --watch-namespaces the hop's namespace (typically
+		// the golden-image namespace) need not be in the cache.
+		if err := r.live.Get(ctx, types.NamespacedName{Namespace: hopNS, Name: src.DataSource.Name}, next); err != nil {
 			return lookupProblem(is, err, fmt.Sprintf("DataSource %s/%s", hopNS, src.DataSource.Name))
 		}
 		if hopNS != ns && !r.imageSourceNamespaces[hopNS] {
