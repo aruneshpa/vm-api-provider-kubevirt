@@ -135,6 +135,17 @@ The live check also confirmed the day-2 disk path on a default KubeVirt v1.10 co
 3. KubeVirt sets `RestartRequired` ("a non-live-updatable field was changed"), reported as `UpToDate=False/RequiresPowerOff`.
 4. After `PoweredOff` and then `PoweredOn` on the portable object, the disk is attached and the status is `UpToDate=True/Applied`.
 
+## F21. A disk or Secret name conflict did not stop the VM apply
+
+Found by fact-checking `docs/architecture.md` against the code. Whether a reconcile was blocked was decided before disk reconciliation, and only `DiskLost` updated it afterwards. These were reported, but the `kubevirt.io` VM was still applied, naming the object it did not control:
+- a foreign DataVolume under a child's name;
+- a DataVolume create refused as unauthorized;
+- a foreign Secret under the derived cloud-init name.
+
+Blocking is now re-evaluated after disks and again after Secrets. Regression test: `TestForeignDiskOrSecretBlocksTheVM`, which fails before the fix.
+
+The same review found that, under `--watch-namespaces`, a DataSource that hops to another namespace was read through the cache. If the hop's namespace was not watched, the reconcile retried forever. That read is now live.
+
 ## Real-run result
 
 On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s:

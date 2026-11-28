@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | `v1alpha1` prototype, for review. It has not been released or run in production. |
 | **Verified against** | KubeVirt v1.10.0, CDI v1.66.1, Multus v4.3.2, Kubernetes v1.34 (kind), VM API `feature/kubevirt-provider` |
-| **Provider commit** | `c15ef97` |
+| **Provider commit** | `21de322` |
 | **Audience** | KubeVirt maintainers and reviewers, and anyone evaluating where this sits relative to KubeVirt |
 
 This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F20) that supports it, so it can be checked. Where something has not been verified, the document says so.
@@ -39,7 +39,9 @@ flowchart TB
     VM --> VMI --> VL
 ```
 
-- **It uses upstream KubeVirt as is.** The e2e harness installs the KubeVirt v1.10.0 and CDI v1.66.1 release manifests from GitHub releases (`hack/e2e/up.sh`). It does not patch, rebuild, or reconfigure them beyond ordinary KubeVirt CR settings: `vmStateStorageClass`, plus `useEmulation` and the `Sidecar` feature gate for the laptop profile only.
+- **It uses upstream KubeVirt as is.** The e2e harness installs the KubeVirt v1.10.0 and CDI v1.66.1 release manifests from GitHub releases (`hack/e2e/up.sh`). It does not patch, rebuild, or reconfigure them beyond ordinary administrator settings:
+  - in the KubeVirt CR: `vmStateStorageClass`, plus `useEmulation` and the `Sidecar` feature gate for the laptop profile only;
+  - in CDI: `claimPropertySets` on the StorageProfile of kind's `local-path` class, which CDI does not recognize (F13).
 - **It only consumes KubeVirt's public API.** It imports the Go types `kubevirt.io/api` and `kubevirt.io/containerized-data-importer-api`. It contains:
   - no virt-handler, virt-launcher, libvirt, or QEMU code;
   - no admission webhooks;
@@ -154,7 +156,7 @@ flowchart LR
     K -- "controller owner ref" --> V
     V -- "KubeVirt" --> I
     K -- "controller owner ref, only if deleteOnTermination" --> B
-    K -. "no owner ref when deleteOnTermination is false; UID annotation instead" .-> D1
+    K -. "no owner ref when deleteOnTermination is false; the UID annotation, on every disk, still marks it" .-> D1
     B -- "CDI" --> PB
     D1 -- "CDI" --> PD
     K -- "controller owner ref" --> S1
@@ -169,7 +171,7 @@ An arrow from an owner to a dependent means a controller owner reference. Dotted
 
 ### 4.2 Names, labels and annotations
 
-Child names are computed only from the `KubeVirtMachine` name and UID, so a reconcile whose status write was lost finds the same objects again (`naming.go`).
+Child names are computed only from the `KubeVirtMachine` name and UID, plus the portable disk or interface name, so a reconcile whose status write was lost finds the same objects again (`naming.go`). A portable name that is not a valid DNS label is sanitized and given a hash suffix.
 
 | Object | Name | Notes |
 |---|---|---|
@@ -190,7 +192,7 @@ A retained disk gets the label `…/retained-from=<machine>` on both its DataVol
 
 ## 5. Integration points with KubeVirt
 
-This is the complete list of what the provider reads or writes. It comes from the RBAC markers in `controller.go` and the code paths that use them.
+This is the complete list of what the provider reads or writes in KubeVirt, CDI and the storage and network APIs. It comes from the RBAC markers in `controller.go` and the code paths that use them. The ClusterRole also covers `events`, the leader-election `leases`, `KubeVirtMachines`, and the `vm-api.io` VirtualMachines that the in-process core needs (§10.1).
 
 | API | Verbs | Used for |
 |---|---|---|
@@ -202,7 +204,7 @@ This is the complete list of what the provider reads or writes. It comes from th
 | `cdi.kubevirt.io` `datasources` | get, list, watch | Resolve the boot image, its default-instancetype and default-preference labels, and the namespace its data lives in |
 | `cdi.kubevirt.io` `datavolumes/source` | create, **only in allowlisted namespaces, granted by the administrator** | CDI's clone authorization (§10.2) |
 | `instancetype.kubevirt.io`, all four kinds | get, list, watch | Existence check for `instanceType.name` and the preference |
-| `""` `persistentvolumeclaims` | get, list, watch, patch | Pin the UID, apply labels, grow the request (day 2), and set `volumeAttributesClassName` |
+| `""` `persistentvolumeclaims` | get, list, watch, patch | Read the UID, which is pinned in `KubeVirtMachine.status.disks[].pvcUID`. Patch labels, grow the request (day 2), and set `volumeAttributesClassName`. |
 | `snapshot.storage.k8s.io` `volumesnapshots` | get | Existence check for a snapshot source |
 | `k8s.cni.cncf.io` `network-attachment-definitions` | get | Existence check for a Multus network |
 | `storage.k8s.io` `storageclasses` | get, list, watch | `allowVolumeExpansion` before growing a disk |
@@ -255,10 +257,12 @@ flowchart TD
     E --> F["applyObservedPower: Soft refused while running? Suspend blocked while off?"]
     F --> G["resolve: DataSource and namespace allowlist, snapshot, NAD, instancetype, preference, StorageClass, user Secrets"]
     G --> H["reconcileDisks: create missing DataVolumes, adopt or conflict, pin PVC UID, grow, set VAC, retain removed disks"]
-    H --> I{"Blocking issue? Invalid, Unauthorized, ReferenceNotFound, NameConflict, DiskLost"}
-    I -- yes --> R["skip writes"]
+    H --> I{"Blocking issue so far? Invalid, Unauthorized, ReferenceNotFound, NameConflict, including a foreign DataVolume, or DiskLost"}
+    I -- yes --> R["skip writes to the VM"]
     I -- no --> J["ensureSecrets"]
-    J --> K["renderVM: a pure function"]
+    J --> J2{"Blocking issue? For example a foreign Secret under the derived name"}
+    J2 -- yes --> R
+    J2 -- no --> K["renderVM: a pure function"]
     K --> L["powerBeforeApply: hard stop, or unpause before a graceful stop"]
     L --> M["server-side apply of the kubevirt.io VM"]
     M --> N["powerAfterApply: pause or unpause"]
@@ -314,13 +318,13 @@ Every disk listed at creation is attached at creation. The VMI waits for its Dat
 | `powerState` back to `PoweredOn` | `runStrategy` from the `KubeVirtMachine` (`Always` by default), and `unpause` for a `PausedByUser` VMI | e2e |
 | a disk added to `disks[]` | The DataVolume is created and attached once it has `Succeeded`. On a default KubeVirt v1.10 configuration, KubeVirt sets `RestartRequired`, which is reported as `UpToDate=False/RequiresPowerOff`. A power cycle attaches the disk. | live (F20) |
 | a disk removed from `disks[]` | The disk is detached and **retained**, even when `deleteOnTermination` is true. A list edit never destroys data. | envtest |
-| `sizeGiB` increased | The PVC request is patched (it is never shrunk), and `Resizing` is shown until capacity catches up. A StorageClass without `allowVolumeExpansion` gives `UnsupportedByProvider`. | envtest; the refusal is e2e |
-| `volumeAttributesClassName` | The PVC's `volumeAttributesClassName` is patched, and `Modifying` is shown until it is current. Pruning by the server is detected. | unit and envtest only |
+| `sizeGiB` increased | The PVC request is patched (it is never shrunk), and `Resizing` is shown until capacity catches up. A StorageClass without `allowVolumeExpansion` gives `UnsupportedByProvider`. | envtest for growth. In e2e, the assertion accepts either the refusal or `growing`, so it does not prove the refusal path. |
+| `volumeAttributesClassName` | The PVC's `volumeAttributesClassName` is patched, and `Modifying` is shown until it is current. Pruning by the server is detected. | **not tested** |
 | CPU or memory | written to the VM template. KubeVirt decides between a live update and `RestartRequired`. | **not verified** |
 
 ### 7.3 Delete
 
-Two finalizers act in order. The core's goes first, then the provider's.
+Two finalizers are involved. The core acts first, by deleting the `KubeVirtMachine`. Its own finalizer is removed last, once the `KubeVirtMachine` is gone.
 
 ```mermaid
 sequenceDiagram
@@ -347,7 +351,7 @@ These rules hold during deletion:
 - **No guest writes to a disk that is being deleted.** The VM is deleted first and waited for.
 - **A mistyped `infrastructureRef` is never destructive.** The core deletes only a provider object it controls, or one that is mutually linked and has no controller yet (F2). Anything else is left alone, and the core records a `ProviderNotOwned` warning event.
 - **Retained disks can be re-adopted.** A new machine whose disk computes the same DataVolume name and has the same source fingerprint re-adopts the disk. The fingerprint covers the source kind, source name and storage class. A different source is reported as `NameConflict`, so old data is never attached under a new source. Two caveats:
-  - Re-adoption keys on name and fingerprint only, because the final delete strips the UID annotation. Any `KubeVirtMachine` in that namespace that computes the same name can therefore re-adopt the disk.
+  - Re-adoption keys on name and fingerprint only. `adoptOrConflict` does not check the UID annotation for a retained disk, whether it was retained on day 2 (annotation kept) or at delete (annotation stripped). Any `KubeVirtMachine` in that namespace that computes the same name can therefore re-adopt the disk.
   - Names long enough to get a UID-hash suffix never match again (§4.2).
 
 ### 7.4 Out-of-band events
@@ -386,7 +390,7 @@ On the portable object, **both `Ready` and `InfrastructureReady` mirror the prov
 | 1 | The VM has a deletion timestamp | last value | False | `Deleting` |
 | 2 | Never booted, not running, and there is no VM, or the boot DataVolume has not succeeded, or the VM is `WaitingForVolumeBinding` | — | False | `Provisioning` (with CDI's progress and condition message) |
 | 3 | Not running, and the VM is `PvcNotFound` or `DataVolumeError` | Off | False | `StorageNotReady` |
-| 4 | The VMI is terminating | On | False | `Stopping` |
+| 4 | The VMI is terminating and not yet final | On | False | `Stopping` |
 | 5 | The VMI is paused with `PausedIOError` | Suspended | False | `PausedIOError` |
 | 6 | Running and migrating, or paused by the migration monitor | On | True | `Migrating` |
 | 7 | Paused, and `Suspended` is desired | Suspended | True | `Suspended` |
@@ -395,12 +399,12 @@ On the portable object, **both `Ready` and `InfrastructureReady` mirror the prov
 | 9 | Running, Off desired | On | False | `Stopping` |
 | 10 | Running, and the VMI is `Ready` | On | True | `Running` |
 | 10′ | Running, and the VMI is not `Ready` | On | False | `NotReady` |
-| 11 | No VMI, or a final VMI, with Off desired | Off | True | `Stopped` |
+| 11 | No VMI, or a final VMI, with Off desired, or `Suspended` desired with no active VMI | Off | True | `Stopped` |
 | 12 | VMI `Synchronized=False` with a message | Off | False | `ProviderError` (virt-handler's message, F17) |
 | 13 | No VMI, and the VM is `CrashLoopBackOff` | Off | False | `ProviderError` (fail count and retry time) |
 | 14 | VMI `Succeeded` under `RerunOnFailure` | Off | False | `GuestShutdown` |
 | 15 | The VM is `Unschedulable`, or the VMI has `PodScheduled=False/Unschedulable` | Off | False | `WaitingForCapacity` |
-| 16 | No VMI yet, or Pending, Scheduling or Scheduled | Off | False | `Starting` |
+| 16 | No VMI, a final VMI not matched above (for example under `Always`), or a VMI in Pending, Scheduling, Scheduled or an unset phase | Off | False | `Starting` |
 | — | anything else | — | Unknown | `Unknown` |
 
 Decisions use the VMI's phase and conditions. The VM's `printableStatus` is used only to choose a reason, because it is a lagging summary. The most important blocking issue (§6) replaces this result in two cases: when no VM exists yet, and whenever that issue is `DiskLost` (`controller.go:setStatus`).
@@ -412,6 +416,14 @@ Decisions use the VMI's phase and conditions. The VM's `printableStatus` is used
 `Unauthorized` > `InvalidConfiguration` > `ReferenceNotFound` > `NameConflict` > `UnsupportedByProvider` > `InvalidPowerTransition` > `RequiresPowerOff` > `DiskProvisioning` > `Resizing` > `Modifying` > `Pending`
 
 The message lists **every** issue, most important first, separated by `; ` and capped at 2000 characters (F19). It is not "first item and N more", because a count would hide the gap a user is looking for.
+
+Two reasons sit outside that order:
+- `ProviderError`, from a failed imperative operation (a stop, pause or unpause);
+- `DiskLost`.
+
+Either one becomes the reason only when nothing in the ordered list applies (`conditions.go:upToDateCondition`).
+
+Before the machine has been compared with the portable object, the condition is `UpToDate=Unknown/NotObserved`. That happens when the two objects are not mutually linked, or when no VM exists yet and there are no issues.
 
 How the outstanding issues are detected:
 - `RequiresPowerOff` comes from the VM's `RestartRequired=True` condition, with KubeVirt's message appended.
@@ -430,19 +442,19 @@ How far each row has been verified:
 | Portable field | KubeVirt mapping | Not applied, or blocked, when | Verified |
 |---|---|---|---|
 | `instanceType.resources` | `domain.cpu.sockets`, `domain.memory.guest` | — | e2e |
-| `instanceType.name` | `spec.instancetype`, with the kind from `KubeVirtMachine.spec.instancetypeKind` | The instancetype is missing: `ReferenceNotFound` | envtest |
-| `instanceType` unset | the instancetype from the DataSource label `default-instancetype` | The label is absent: `InvalidConfiguration` | unit |
+| `instanceType.name` | `spec.instancetype`, with the kind from `KubeVirtMachine.spec.instancetypeKind` | The instancetype is missing: `ReferenceNotFound` | **none** |
+| `instanceType` unset | the instancetype from the DataSource label `default-instancetype` | The label is absent: `InvalidConfiguration` | unit (rendering, with the instancetype injected). The label lookup and the missing-label error: **none** |
 | preference | `KubeVirtMachine.spec.preference`, or the DataSource label `default-preference` | — | envtest |
 | `firmware.type: UEFI` | `bootloader.efi`, `persistent: true` (needs `vmStateStorageClass`) | Changing it on an existing machine: `UnsupportedByProvider` | e2e (`/sys/firmware/efi`) |
 | `firmware.type: BIOS` | `bootloader.bios` | the same | unit |
 | `firmware.secureBoot` | `efi.secureBoot`, `features.smm` | x86 only in KubeVirt | unit (**not on a cluster**) |
 | `firmware.tpm` | `devices.tpm.persistent: true` | arm64 QEMU has no TPM model (F17) | unit (**not on a cluster**) |
 | `bootDisk.source.image` | a DataVolume `sourceRef` to `cdi.kubevirt.io/DataSource`, which must be in the machine's namespace | Another kind: `InvalidConfiguration`. Source namespace not allowed: `InvalidConfiguration` | e2e (cross-namespace clone) |
-| `*.source.snapshot` | a DataVolume `source.snapshot` in the same namespace | Another kind: `InvalidConfiguration` | unit |
+| `*.source.snapshot` | a DataVolume `source.snapshot` in the same namespace | Another kind: `InvalidConfiguration` | unit (wrong-kind rejection only). Rendering: **none** |
 | `*.source.blank` | a DataVolume `source.blank`. A blank boot disk puts the first NIC first in the boot order. | — | e2e (data disk) |
-| `*.sizeGiB` | the DataVolume `storage.resources.requests`; grown on the PVC on day 2 | No expansion: `UnsupportedByProvider` | e2e |
+| `*.sizeGiB` | the DataVolume `storage.resources.requests`; grown on the PVC on day 2 | No expansion: `UnsupportedByProvider` | e2e (initial size). Growth: envtest |
 | `*.storageClassName` | the DataVolume `storage.storageClassName`. CDI's StorageProfile supplies access and volume modes (F13). | — | e2e |
-| `*.volumeAttributesClassName` | the PVC's `spec.volumeAttributesClassName` | Pruned by the server: `UnsupportedByProvider` | envtest |
+| `*.volumeAttributesClassName` | the PVC's `spec.volumeAttributesClassName` | Pruned by the server: `UnsupportedByProvider` | **none** |
 | `*.deleteOnTermination: false` | no owner reference, and retained on delete | — | e2e |
 | first interface with no `network` | the pod network, masquerade | Further such interfaces: `UnsupportedByProvider`. Addresses, gateways or DHCPv6 on it: `UnsupportedByProvider` | e2e |
 | `interfaces[].network` | Multus `networkName: <ns>/<name>`, bridge binding | Kinds other than `k8s.cni.cncf.io/NetworkAttachmentDefinition`: `InvalidConfiguration` | e2e |
@@ -451,12 +463,12 @@ How far each row has been verified:
 | `publicIP: true` | — | `UnsupportedByProvider` ("expose the VM with a Service") | unit |
 | `network.hostName` | VMI `hostname` = the first label. An FQDN goes into generated cloud-config. | An FQDN together with user-supplied `userData`: `UnsupportedByProvider` | e2e |
 | `bootstrap.cloudInit.userData` | copied to the `userdata` key of `<vm>-cloudinit`, NoCloud by default | — | e2e |
-| `bootstrap.cloudInit.networkData` | copied to the `networkdata` key. It supersedes the rendered network-config, and the superseded fields are listed. | — | unit |
-| `sshPublicKeys` | `<vm>-ssh` and `accessCredentials`, propagated by NoCloud (default), ConfigDrive, or QEMU guest agent | — | e2e (NoCloud). Others: unit |
+| `bootstrap.cloudInit.networkData` | copied to the `networkdata` key. It supersedes the rendered network-config, and `UpToDate` notes it (naming categories of field, not each field set). | — | unit |
+| `sshPublicKeys` | `<vm>-ssh` and `accessCredentials`, propagated by NoCloud (default), ConfigDrive, or QEMU guest agent | — | e2e (NoCloud). ConfigDrive: unit. Guest agent: **none** |
 | `failureDomain` | `nodeSelector[topology.kubernetes.io/zone]`, with the key overridable | No node matches: `WaitingForCapacity` | e2e (single node) |
 | `scheduling.spot` | — | `UnsupportedByProvider` | e2e (demo) |
-| `tags` | labels on the VM, DataVolumes and PVCs | Not a valid label, or a reserved prefix: `UnsupportedByProvider` | envtest |
-| `powerState`, `powerOffMode` | §7.2 | `Soft` while running: withheld, `UnsupportedByProvider` (F6). `Suspended` from off: `InvalidPowerTransition` | e2e (TrySoft, Hard, suspend). Soft and suspend from off: envtest and unit |
+| `tags` | labels on the VM, DataVolumes and PVCs | Not a valid label, or a reserved prefix: `UnsupportedByProvider` | unit (rejection only). The labels themselves: **none** |
+| `powerState`, `powerOffMode` | §7.2 | `Soft` while running: withheld, `UnsupportedByProvider` (F6). `Suspended` from off: `InvalidPowerTransition` | e2e (TrySoft, Hard, suspend). Soft withheld: envtest. Suspend from off: unit |
 
 `KubeVirtMachine.spec` settings, which have no portable equivalent:
 - `instancetypeKind`
@@ -495,7 +507,7 @@ CDI also accepts `create pods` in the source namespace as clone permission, so t
 ### 10.3 Other guards
 
 - Tags cannot set labels with the prefix `kubevirt.io/` or `vm-api.io/`, or keys containing `.kubevirt.vm-api.io/` (`intent.go:readPlacement`).
-- No object the provider did not create is ever adopted. A kubevirt VM, DataVolume or Secret with a colliding name is reported as `NameConflict`. Before its first apply, the provider re-reads the live object, so server-side apply cannot silently adopt one (`applyVM`).
+- No object the provider did not create is ever adopted. A `kubevirt.io` VM, DataVolume or Secret with a colliding name is reported as `NameConflict`, and the VM is not applied (F21). Before its first apply, the provider re-reads the live object, so server-side apply cannot silently adopt one (`applyVM`). The one deliberate exception is re-adopting a retained disk (§7.3).
 
 ## 11. Scale and performance characteristics
 
@@ -553,7 +565,7 @@ These are listed so that reviewers do not have to find them.
 5. **arm64:**
    - KubeVirt accepts `devices.tpm` on arm64, but libvirt then refuses the domain (F17). The provider could report `UnsupportedByProvider` up front from `KubeVirt.status.defaultArchitecture`; today it surfaces virt-handler's error instead.
    - Stock KubeVirt v1.10 cannot run an arm64 guest without KVM (F18). The laptop profile uses an `onDefineDomain` hook sidecar, which production clusters do not need.
-6. **It has never run on x86 or KVM.** The `full` profile in `hack/e2e/up.sh`, which adds Secure Boot and TPM, has not run. Nor have multi-node failure domains, live migration, VolumeAttributesClass, snapshot sources, ConfigDrive, guest-agent SSH, or instancetype names.
+6. **It has never run on x86 or KVM.** The `full` profile in `hack/e2e/up.sh`, which adds Secure Boot and TPM, has not run. Nor have multi-node failure domains, live migration, VolumeAttributesClass, snapshot sources, ConfigDrive, guest-agent SSH, instancetype names, or tag labels. §9 has the per-row status.
 7. **Retained-disk re-adoption keys on name and fingerprint only** (§7.3).
 8. **The portable API has no restart operation.** A reboot is a power-off followed by a power-on.
 
@@ -577,7 +589,7 @@ make e2e         # 8 scenarios against a real guest
 hack/demo.sh     # the narrated walkthrough recorded in docs/demo/
 ```
 
-The behaviors marked **live** in this document were checked on the e2e cluster at commit `c15ef97`:
+The behaviors marked **live** in this document were checked on the e2e cluster at commit `c15ef97`, before the F21 fixes, which do not touch those paths:
 - the atomic-list revert;
 - the preserved non-owned field;
 - the day-2 disk with `RestartRequired`, attached after a power cycle;
