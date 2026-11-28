@@ -253,6 +253,17 @@ func TestCompleteVirtualMachine(t *testing.T) {
 		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
+	t.Run("direct edits to the kubevirt.io VM spec are refused", func(t *testing.T) {
+		RegisterTestingT(t)
+		// config/policy: the VM's spec is derived from the portable object.
+		kv := &kubevirtv1.VirtualMachine{}
+		Expect(c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, kv)).To(Succeed())
+		kv.Spec.Template.Spec.Domain.Devices.AutoattachSerialConsole = ptr.To(false)
+		err := c.Update(ctx, kv)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err.Error()).To(ContainSubstring("change the vm-api.io VirtualMachine " + name))
+	})
+
 	t.Run("guest is configured as asked", func(t *testing.T) {
 		RegisterTestingT(t)
 		var out string

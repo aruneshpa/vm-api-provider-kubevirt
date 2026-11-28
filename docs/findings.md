@@ -153,6 +153,14 @@ A first version of the fix re-ran the blocking check over every issue. That froz
 
 The same review found that, under `--watch-namespaces`, a DataSource that hops to another namespace was read through the cache. If the hop's namespace was not watched, the reconcile retried forever. That read is now live.
 
+## F22. Direct edits to the derived VM are refused; force ownership stays
+
+Edits that the provider then silently reverts are surprising, so `config/policy` adds a ValidatingAdmissionPolicy. It refuses spec changes, and removal of the machine label, on a provider-managed `kubevirt.io` VM, except from the provider and KubeVirt's own service accounts.
+
+Two things found on the live cluster shaped it:
+- **`virtctl` cannot be blocked at admission.** `virtctl start`, `stop` and `addvolume` are served by virt-api, an aggregated API server. Kube-apiserver admission sees only virt-api's resulting write, under virt-api's identity, and the provider's own hard stop takes the same path. Those edits pass and are reverted by the next reconcile, as verified with `virtctl stop`.
+- **Force ownership is still required.** After a stop, `runStrategy` is co-owned by `vm-api-provider-kubevirt` (Apply), `virt-api` (Update) and `virt-controller` (Update). Without `ForceOwnership`, the provider's next apply changing `runStrategy` would be a conflict.
+
 ## Real-run result
 
 On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s:

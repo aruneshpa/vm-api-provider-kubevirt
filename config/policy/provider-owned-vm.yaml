@@ -1,0 +1,76 @@
+# Refuses direct edits to the spec of a kubevirt.io VirtualMachine that this
+# provider manages. Its spec is derived from the portable vm-api.io
+# VirtualMachine; change that instead. Without this policy, a direct edit is
+# accepted and then silently reverted by the provider's next apply.
+#
+# In-tree ValidatingAdmissionPolicy (Kubernetes 1.30 or newer): no webhook
+# server, and nothing breaks while the provider is down.
+#
+# Allowed:
+#   - metadata and status changes by anyone (finalizers, garbage collection,
+#     labels, KubeVirt's status writes). Only removing the machine label is
+#     refused, because that would take the VM out of this policy's scope.
+#   - spec changes by the provider's service account.
+#   - spec changes by KubeVirt's own service accounts. virtctl start, stop and
+#     addvolume reach the VM through virt-api under its own identity, so they
+#     cannot be told apart from KubeVirt's internal writes, and the provider's
+#     own hard stop goes through virt-api too. Those edits are still reverted
+#     by the provider afterwards.
+#
+# KubeVirt's namespace is "kubevirt" here; on OpenShift Virtualization it is
+# "openshift-cnv". Edit kubevirtServiceAccounts if yours differs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vm-api-provider-kubevirt-owned-vm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kubevirt.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [virtualmachines]
+    # For an UPDATE, the selector matches if either the old or the new
+    # object carries the label.
+    objectSelector:
+      matchExpressions:
+        - key: infrastructure.kubevirt.vm-api.io/machine
+          operator: Exists
+  variables:
+    - name: providerServiceAccount
+      expression: "'system:serviceaccount:vm-api-provider-kubevirt-system:vm-api-provider-kubevirt'"
+    - name: kubevirtServiceAccounts
+      expression: "'system:serviceaccount:kubevirt:'"
+    - name: exempt
+      expression: >-
+        request.userInfo.username == variables.providerServiceAccount ||
+        request.userInfo.username.startsWith(variables.kubevirtServiceAccounts)
+    - name: label
+      expression: "'infrastructure.kubevirt.vm-api.io/machine'"
+    - name: portable
+      expression: >-
+        has(object.metadata.labels) && 'vm-api.io/virtual-machine' in object.metadata.labels
+          ? ' ' + object.metadata.labels['vm-api.io/virtual-machine'] : ''
+  validations:
+    - expression: "variables.exempt || object.spec == oldObject.spec"
+      messageExpression: >-
+        'kubevirt.io VirtualMachine ' + object.metadata.name + ' is managed by the VM API ' +
+        'provider for KubeVirt: change the vm-api.io VirtualMachine' + variables.portable +
+        ' (or its KubeVirtMachine) instead of editing this spec'
+      reason: Forbidden
+    - expression: >-
+        variables.exempt ||
+        (has(object.metadata.labels) && variables.label in object.metadata.labels)
+      message: >-
+        the infrastructure.kubevirt.vm-api.io/machine label marks a VM managed by the VM API
+        provider for KubeVirt and cannot be removed
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: vm-api-provider-kubevirt-owned-vm
+spec:
+  policyName: vm-api-provider-kubevirt-owned-vm
+  validationActions: [Deny]

@@ -11,6 +11,7 @@ resources:
   - ../crd/bases
   - ../rbac
   - ../manager
+  - ../policy
 patches:
   - target:
       kind: Deployment

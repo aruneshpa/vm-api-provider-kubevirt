@@ -256,7 +256,7 @@ What it does **not** use:
 
 The provider sets nothing else. Fields it does not set are not owned by its field manager, and other writers keep them. That was verified on the live cluster: an out-of-band `autoattachSerialConsole: false` survived reconciles.
 
-**The KubeVirt CRD lists are atomic.** `volumes`, `networks`, `domain.devices.disks` and `domain.devices.interfaces` have no `x-kubernetes-list-type`, so server-side apply treats each as atomic. Because the provider applies with `ForceOwnership`, **it is the sole writer of those four lists**. Verified live: a volume and disk added with `kubectl patch` were removed within seconds, and the VM's generation went up by 2. This is intended, since the portable object is the source of truth. It also means some KubeVirt workflows that edit these lists on the VM conflict with the provider (§12.3).
+**The KubeVirt CRD lists are atomic.** `volumes`, `networks`, `domain.devices.disks` and `domain.devices.interfaces` have no `x-kubernetes-list-type`, so server-side apply treats each as atomic. Because the provider applies with `ForceOwnership`, **it is the sole writer of those four lists**. Verified live: a volume and disk added with `kubectl patch` were removed within seconds, and the VM's generation went up by 2. This is intended, since the portable object is the source of truth. It also means some KubeVirt workflows that edit these lists on the VM conflict with the provider (§12.3). Direct user edits to the spec are now refused up front by an admission policy, rather than accepted and then reverted (§10.4).
 
 ## 6. Reconcile loop
 
@@ -393,7 +393,8 @@ These rules hold during deletion:
 | The `KubeVirtMachine` is deleted directly | Normal teardown (§7.3). The portable VM stays, reporting `NotAdopted: provider object not found`. | code path only |
 | A provisioned PVC is deleted or replaced | `DiskLost` blocks further writes. The provider never re-creates the disk from its image (F8). | envtest |
 | A PVC is re-created by CDI during a cross-namespace clone (ObjectTransfer) | Not a loss. The UID is pinned only after the DataVolume has `Succeeded` (F15). | e2e and envtest |
-| The four atomic lists on the VM are edited | Reverted on the next reconcile (§5.1). | live |
+| The VM's spec is edited directly by a user | Refused at admission (§10.4). Before the policy existed, the four atomic lists were reverted on the next reconcile (§5.1). | live, and e2e for the refusal |
+| The VM's spec is changed through `virtctl` (`start`, `stop`, `addvolume --persist`) | Allowed at admission, because the write arrives as KubeVirt's virt-api. The provider reverts it on the next reconcile. | live (`virtctl stop`) |
 | The guest shuts itself down | With `Always`, KubeVirt restarts it. With `RerunOnFailure`, it stays down and is reported as `GuestShutdown`. | unit |
 | The provider is down | KubeVirt keeps running the guests. Only reconciliation and status reporting pause. | by design |
 
@@ -540,6 +541,25 @@ CDI also accepts `create pods` in the source namespace as clone permission, so t
 - Tags cannot set labels with the prefix `kubevirt.io/` or `vm-api.io/`, or keys containing `.kubevirt.vm-api.io/` (`intent.go:readPlacement`).
 - No object the provider did not create is ever adopted. A `kubevirt.io` VM, DataVolume or Secret with a colliding name is reported as `NameConflict`. The VM is not applied if it would have to name that object. A foreign DataVolume under a disk added on day 2 is only left out of the VM, so the rest of the machine, including power, stays controllable (F21). Before its first apply, the provider re-reads the live object, so server-side apply cannot silently adopt one (`applyVM`). The one deliberate exception is re-adopting a retained disk (§7.3).
 
+### 10.4 Admission policy: the derived VM cannot be edited directly
+
+`config/policy/provider-owned-vm.yaml` is a ValidatingAdmissionPolicy. It is in-tree (Kubernetes 1.30 or newer), runs no webhook server, and does not depend on the provider being up. Both `config/default` and `config/provider-only` install it.
+
+It matches UPDATEs of `kubevirt.io` VirtualMachines that carry the label `infrastructure.kubevirt.vm-api.io/machine`. For a request from anyone other than the exempt identities:
+- **A change to `spec` is denied.** The message names the portable VM to edit instead.
+- **Removing the machine label is denied**, because that would take the VM out of the policy's scope.
+- **Metadata and status changes are allowed:** finalizers, garbage collection, other labels, and KubeVirt's status writes.
+
+Exempt from the policy:
+- **The provider's service account.**
+- **KubeVirt's service accounts** (`system:serviceaccount:kubevirt:*`). `virtctl start`, `stop` and `addvolume` are served by KubeVirt's aggregated API server, virt-api. Kube-apiserver admission does not see those subresource calls; it sees only virt-api's resulting write, under virt-api's own identity. That write cannot be told apart from KubeVirt's internal writes. The provider's own hard stop takes this path too.
+
+So `virtctl` changes to the VM are still accepted, then reverted by the provider. On OpenShift Virtualization, KubeVirt runs in `openshift-cnv`; edit the policy's `kubevirtServiceAccounts` variable to match.
+
+The policy does not cover the VMI. KubeVirt already rejects most VMI spec changes, and it changes the VMI spec itself for live updates and hotplug, so a rule there would break KubeVirt's own behavior. The provider never writes VMIs.
+
+The policy does not let the provider drop `ForceOwnership`. Verified live: after a stop, `runStrategy` is co-owned by `vm-api-provider-kubevirt` (Apply), `virt-api` (Update) and `virt-controller` (Update). An apply without force would then fail with a conflict on the next power-on (F22).
+
 ## 11. Scale and performance characteristics
 
 These are design facts, not measurements. **No load testing has been done.**
@@ -580,10 +600,10 @@ These act on the VMI, or are read-only, and do not edit the provider-owned VM fi
 
 ### 12.3 What conflicts with the provider
 
-- **Persistent volume hotplug** (`virtctl addvolume --persist`), or any edit to `volumes`, `disks`, `interfaces` or `networks` on the VM, is reverted (§5.1). Add disks through the portable `disks[]` instead.
+- **Direct edits to the VM's spec** are refused by the admission policy (§10.4). **Persistent volume hotplug** (`virtctl addvolume --persist`) passes admission as virt-api, and is then reverted (§5.1). Add disks through the portable `disks[]` instead.
 - **`VirtualMachineRestore`** rewrites the VM's volumes to point at restored PVCs. The provider would re-apply its own DataVolume names. **This is unverified**: no test has been run. It is expected to conflict, so treat restore as unsupported.
 - **`VirtualMachineClone`** produces a new VM that the provider does not own. It does not interfere, but the clone is not portable.
-- **Changing fields the provider owns**, for example `runStrategy` through `virtctl start` or `stop`, is expected to be reverted to the portable intent on the next reconcile. It is the same server-side-apply mechanism as §5.1, but it has not been tested separately. Use the portable `powerState` instead.
+- **`virtctl start` and `stop`** change `runStrategy` through virt-api. They are reverted to the portable intent on the next reconcile; verified live for `virtctl stop`. Use the portable `powerState` instead.
 
 ## 13. Known issues and open questions
 
@@ -592,7 +612,9 @@ These are listed so that reviewers do not have to find them.
 1. **The `vm` and `vms` short names collide.** Both CRDs declare them, the kinds share the name `VirtualMachine`, and the objects usually share a name. `kubectl get vm` resolves to KubeVirt with a warning. Proposal: drop the short names from the `vm-api.io` CRD. That is a one-line change in the VM API core, not yet made.
 2. **Core packaging.** The core is bundled by default, which is a packaging choice, not a requirement (§3.1). To run several providers in one cluster, deploy the core on its own and every provider with `--enable-vm-api-core=false`. The VM API repository ships the core binary (`controller/main.go`) but no deployment manifests yet, and that binary has no leader election, so it should run as a single replica for now.
 3. **The ClusterRole is cluster-wide even with `--watch-namespaces`**, and it includes Secret writes (§10.1).
-4. **The provider is the sole writer of the atomic lists**, which rules out persistent hotplug and probably restore (§12.3). A possible answer is server-side apply on KubeVirt CRDs with `listType=map` keyed by `name`. That would need a KubeVirt API change.
+4. **The provider is the sole writer of the VM's spec.** The admission policy refuses direct user edits, but `virtctl` edits arrive as virt-api and can only be reverted afterwards (§10.4). That still rules out persistent hotplug, and probably restore (§12.3). Two KubeVirt-side improvements would help:
+   - Keyed lists (`listType=map` by `name`), so other writers could own their own entries.
+   - virt-api passing through the original user's identity, so admission could tell a user's `virtctl` from KubeVirt.
 5. **arm64:**
    - KubeVirt accepts `devices.tpm` on arm64, but libvirt then refuses the domain (F17). The provider could report `UnsupportedByProvider` up front from `KubeVirt.status.defaultArchitecture`; today it surfaces virt-handler's error instead.
    - Stock KubeVirt v1.10 cannot run an arm64 guest without KVM (F18). The laptop profile uses an `onDefineDomain` hook sidecar, which production clusters do not need.
@@ -619,12 +641,14 @@ These are listed so that reviewers do not have to find them.
 ```sh
 make test        # unit and envtest
 make e2e-up      # kind, KubeVirt, CDI, Multus, provider (docs/testing.md)
-make e2e         # 8 scenarios against a real guest
+make e2e         # 9 scenarios against a real guest
 hack/demo.sh     # the narrated walkthrough recorded in docs/demo/
 ```
 
 The behaviors marked **live** in this document were checked on the e2e cluster at commit `c15ef97`, before the F21 fixes, which do not touch those paths:
-- the atomic-list revert;
+- the atomic-list revert, before the admission policy existed;
+- the admission policy: a direct spec edit and a label removal are refused, other metadata edits are allowed, and `virtctl stop` passes and is reverted;
+- the co-ownership of `runStrategy` by virt-api and virt-controller after a stop;
 - the preserved non-owned field;
 - the day-2 disk with `RestartRequired`, attached after a power cycle;
 - the `vm` short-name warning.

@@ -63,6 +63,7 @@ See [docs/testing.md](docs/testing.md) for the manual walkthrough on a Mac, and 
 
 Requirements:
 
+- Kubernetes 1.30 or newer, for the ValidatingAdmissionPolicy in `config/policy`.
 - KubeVirt v1.10 or newer.
 - CDI v1.66 or newer.
 - Multus, only if you use NetworkAttachmentDefinition networks.
