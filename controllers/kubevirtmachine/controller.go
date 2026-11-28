@@ -263,10 +263,7 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 		return ctrl.Result{}, err
 	}
 	m.Status.Disks = disks.Statuses
-	// Disk reconciliation can find blocking issues of its own: a DataVolume
-	// that belongs to someone else, or a create refused as unauthorized.
-	// The VM must not then be applied naming that disk.
-	if _, b := is.blockingIssue(); b || disks.DiskLost {
+	if disks.DiskLost {
 		blocked = true
 	}
 
@@ -282,6 +279,17 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 	firstBooted := m.Status.FirstBootTime != nil
 	attached := attachedVolumes(vm)
 	for _, d := range in.Disks {
+		// A disk this machine cannot use (its DataVolume name belongs to
+		// someone else, or creating it was refused) is never attached. If the
+		// VM would have to name it, because the VM is being created or
+		// already names it, nothing is applied. A day-2 disk is simply left
+		// out, so a refusal there never freezes power or other changes.
+		if disks.Unusable[d.Portable] {
+			if !firstBooted || attached[d.Volume] {
+				blocked = true
+			}
+			continue
+		}
 		if !firstBooted || disks.Ready[d.Portable] || attached[d.Volume] {
 			disks.Attach[d.Portable] = true
 		} else if disks.ExistingNames[d.Portable] || !blocked {
@@ -290,12 +298,14 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 	}
 
 	if !blocked {
+		before := len(is)
 		if err := r.ensureSecrets(ctx, in, m, res, &is); err != nil {
 			return ctrl.Result{}, err
 		}
 		// A derived Secret name taken by someone else blocks too: the VM
 		// would otherwise reference a Secret this machine does not control.
-		_, blocked = is.blockingIssue()
+		// Only the Secrets' own issues count here; a day-2 disk's do not.
+		_, blocked = is[before:].blockingIssue()
 	}
 	if !blocked {
 		fw := r.firmwareToRender(in, m, vm, &is)

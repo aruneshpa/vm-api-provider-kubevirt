@@ -52,7 +52,7 @@ flowchart TB
 - **Its imperative calls are three KubeVirt subresources:** `virtualmachines/stop` (for a hard stop), `virtualmachineinstances/pause`, and `virtualmachineinstances/unpause` (`internal/kubevirt/client.go`). Everything else goes through ordinary objects: server-side apply of a `kubevirt.io` VirtualMachine, creation of CDI DataVolumes, and Secrets.
 - **KubeVirt does all the virtualization:** scheduling, the virt-launcher pod, the domain, devices, live migration, instancetypes and preferences, cloud-init delivery, and so on. CDI does all the disk provisioning: import, clone, and the snapshot source.
 
-It is the same relationship the vSphere VM Operator provider has to vSphere: the platform does the work, and the provider maps a portable object onto the platform's own API.
+**How this differs from the vSphere case.** On vSphere, VM Operator already was the Kubernetes controller for VMs, and it was adapted, with small changes, to serve the VM API contract itself. Here KubeVirt was not changed at all. A separate translator does that job, on top of KubeVirt's public API. The VM Operator-equivalent path for KubeVirt would be KubeVirt serving the contract natively, which §14 discusses as the first alternative. This provider exists because KubeVirt does not serve the contract today, not because it re-implements KubeVirt.
 
 ### 1.1 Where it makes decisions of its own
 
@@ -257,10 +257,11 @@ flowchart TD
     E --> F["applyObservedPower: Soft refused while running? Suspend blocked while off?"]
     F --> G["resolve: DataSource and namespace allowlist, snapshot, NAD, instancetype, preference, StorageClass, user Secrets"]
     G --> H["reconcileDisks: create missing DataVolumes, adopt or conflict, pin PVC UID, grow, set VAC, retain removed disks"]
-    H --> I{"Blocking issue so far? Invalid, Unauthorized, ReferenceNotFound, NameConflict, including a foreign DataVolume, or DiskLost"}
+    H --> H2["Attach rule: a disk this machine cannot use, because its DataVolume is foreign or its create was refused, is never attached. It blocks only if the VM must name it: at creation, or when it is already attached"]
+    H2 --> I{"Blocked? A blocking issue from intent or resolve: Invalid, Unauthorized, ReferenceNotFound, NameConflict on the VM. Or an unusable disk the VM must name, or DiskLost"}
     I -- yes --> R["skip writes to the VM"]
     I -- no --> J["ensureSecrets"]
-    J --> J2{"Blocking issue? For example a foreign Secret under the derived name"}
+    J --> J2{"Did ensureSecrets itself find a blocking issue? For example a foreign Secret under the derived name"}
     J2 -- yes --> R
     J2 -- no --> K["renderVM: a pure function"]
     K --> L["powerBeforeApply: hard stop, or unpause before a graceful stop"]
@@ -507,7 +508,7 @@ CDI also accepts `create pods` in the source namespace as clone permission, so t
 ### 10.3 Other guards
 
 - Tags cannot set labels with the prefix `kubevirt.io/` or `vm-api.io/`, or keys containing `.kubevirt.vm-api.io/` (`intent.go:readPlacement`).
-- No object the provider did not create is ever adopted. A `kubevirt.io` VM, DataVolume or Secret with a colliding name is reported as `NameConflict`, and the VM is not applied (F21). Before its first apply, the provider re-reads the live object, so server-side apply cannot silently adopt one (`applyVM`). The one deliberate exception is re-adopting a retained disk (§7.3).
+- No object the provider did not create is ever adopted. A `kubevirt.io` VM, DataVolume or Secret with a colliding name is reported as `NameConflict`. The VM is not applied if it would have to name that object. A foreign DataVolume under a disk added on day 2 is only left out of the VM, so the rest of the machine, including power, stays controllable (F21). Before its first apply, the provider re-reads the live object, so server-side apply cannot silently adopt one (`applyVM`). The one deliberate exception is re-adopting a retained disk (§7.3).
 
 ## 11. Scale and performance characteristics
 

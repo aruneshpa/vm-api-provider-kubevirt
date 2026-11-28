@@ -50,6 +50,9 @@ type diskResult struct {
 	DiskLost      bool
 	Ready         map[string]bool // DataVolume succeeded, by portable name
 	ExistingNames map[string]bool // DataVolumes that exist, by portable name
+	// Unusable lists disks whose DataVolume belongs to someone else, or
+	// whose create was refused, by portable name. They are never attached.
+	Unusable map[string]bool
 }
 
 // recordedPVC returns the PVC UID recorded for a disk, if any.
@@ -67,7 +70,8 @@ func recordedPVC(m *kvmv1.KubeVirtMachine, name string) string {
 // pending) nothing is created, but existing disks are still observed.
 func (r *Reconciler) reconcileDisks(ctx context.Context, in *intent, m *kvmv1.KubeVirtMachine,
 	res *resolved, create bool, is *issues) (*diskResult, error) {
-	out := &diskResult{Attach: map[string]bool{}, Ready: map[string]bool{}, ExistingNames: map[string]bool{}}
+	out := &diskResult{Attach: map[string]bool{}, Ready: map[string]bool{}, ExistingNames: map[string]bool{},
+		Unusable: map[string]bool{}}
 	wanted := map[string]bool{}
 
 	for _, d := range in.Disks {
@@ -94,6 +98,7 @@ func (r *Reconciler) reconcileDisks(ctx context.Context, in *intent, m *kvmv1.Ku
 				if handled := classifyInto(is, err, "creating DataVolume "+d.DataVolume); !handled {
 					return nil, err
 				}
+				out.Unusable[d.Portable] = true
 			} else {
 				r.event(m, corev1.EventTypeNormal, "ChildCreated", "created DataVolume %s", d.DataVolume)
 			}
@@ -104,6 +109,7 @@ func (r *Reconciler) reconcileDisks(ctx context.Context, in *intent, m *kvmv1.Ku
 			if ok, err := r.adoptOrConflict(ctx, in, m, d, dv, is); err != nil {
 				return nil, err
 			} else if !ok {
+				out.Unusable[d.Portable] = true
 				break
 			}
 			out.ExistingNames[d.Portable] = true

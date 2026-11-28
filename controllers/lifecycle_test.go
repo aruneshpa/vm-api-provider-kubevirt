@@ -461,3 +461,46 @@ func TestForeignDiskOrSecretBlocksTheVM(t *testing.T) {
 		g.Expect(apierrors.IsNotFound(k8s.Get(ctx, f.key("fsec"), &kubevirtv1.VirtualMachine{}))).To(BeTrue())
 	}).Should(Succeed())
 }
+
+// TestDayTwoRefusalsDoNotFreezePower: a refused day-2 disk is reported, but
+// the machine stays controllable. A foreign DataVolume under a day-2 disk's
+// name is a NameConflict, a blocking reason, yet it is only left out of the
+// VM: power changes and other disks still apply. Only a disk the VM would
+// have to name blocks the apply.
+func TestDayTwoRefusalsDoNotFreezePower(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+	f.create(f.vm("frz", nil), f.machine("frz", true))
+	f.playCDI("frz")
+	f.g.Eventually(func(g Gomega) { g.Expect(k8s.Get(ctx, f.key("frz"), &kubevirtv1.VirtualMachine{})).To(Succeed()) }).Should(Succeed())
+	f.playKubeVirt("frz")
+	f.expectCondition("frz", "InfrastructureReady", metav1.ConditionTrue, "Running")
+
+	// A day-2 disk whose name is taken.
+	f.create(&cdiv1.DataVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "frz-disk-extra", Namespace: f.ns},
+		Spec: cdiv1.DataVolumeSpec{
+			Source:  &cdiv1.DataVolumeSource{Blank: &cdiv1.DataVolumeBlankImage{}},
+			Storage: &cdiv1.StorageSpec{},
+		},
+	})
+	f.updateVM("frz", func(s *vmapi.VirtualMachineSpec) {
+		s.BootDisk.SizeGiB = ptr.To[int64](30)
+		s.Disks = append(s.Disks, vmapi.DiskSpec{Name: "extra", Source: vmapi.DiskSource{Blank: true}, SizeGiB: ptr.To[int64](1)})
+	})
+	m := f.expectCondition("frz", "UpToDate", metav1.ConditionFalse, "NameConflict")
+	f.g.Expect(condition(m, "UpToDate").Message).To(ContainSubstring("disk boot is growing to 30Gi"))
+	f.g.Expect(condition(m, "UpToDate").Message).To(ContainSubstring("DataVolume frz-disk-extra exists and does not belong"))
+
+	// Power still works, and the foreign disk is not in the VM.
+	f.updateVM("frz", func(s *vmapi.VirtualMachineSpec) { s.PowerState = vmapi.PowerStateOff })
+	f.g.Eventually(func(g Gomega) {
+		kv := &kubevirtv1.VirtualMachine{}
+		g.Expect(k8s.Get(ctx, f.key("frz"), kv)).To(Succeed())
+		g.Expect(*kv.Spec.RunStrategy).To(Equal(kubevirtv1.RunStrategyHalted))
+		for _, v := range kv.Spec.Template.Spec.Volumes {
+			g.Expect(v.Name).ToNot(Equal("disk-extra"))
+		}
+	}).Should(Succeed())
+}

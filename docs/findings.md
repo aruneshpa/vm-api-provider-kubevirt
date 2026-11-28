@@ -142,7 +142,14 @@ Found by fact-checking `docs/architecture.md` against the code. Whether a reconc
 - a DataVolume create refused as unauthorized;
 - a foreign Secret under the derived cloud-init name.
 
-Blocking is now re-evaluated after disks and again after Secrets. Regression test: `TestForeignDiskOrSecretBlocksTheVM`, which fails before the fix.
+The rule is now narrower than "any blocking issue":
+- A disk this machine cannot use (a foreign DataVolume, or a refused create) is never attached.
+- It blocks the apply only when the VM must name it: at creation, or when it is already attached.
+- After `ensureSecrets`, only the Secrets' own issues are checked.
+
+A first version of the fix re-ran the blocking check over every issue. That froze the whole machine, power included, on a day-2 refusal such as a foreign DataVolume under a newly added disk, or a refused PVC growth. Regression tests:
+- `TestForeignDiskOrSecretBlocksTheVM`, which fails without the fix;
+- `TestDayTwoRefusalsDoNotFreezePower`, which caught the over-broad first version.
 
 The same review found that, under `--watch-namespaces`, a DataSource that hops to another namespace was read through the cache. If the hop's namespace was not watched, the reconcile retried forever. That read is now live.
 
