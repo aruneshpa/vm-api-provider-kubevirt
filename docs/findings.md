@@ -122,6 +122,19 @@ Production clusters with KVM need none of this.
 
 The first full e2e run showed that "first item (and N more)", as the AWS provider writes it, hid exactly the gap the test was looking for: "the storage class does not allow expansion" sat behind the FQDN note. `UpToDate` now lists every issue, most important first, separated by `; ` and capped at 2000 characters. The same run also showed a VMI being torn down reporting `Unknown`; it now reports `PoweredOn/Stopping`.
 
+## F20. KubeVirt's `observedGeneration` is not "observed by the controller"
+
+Found while verifying the architecture document against the live cluster. On the `kubevirt.io` VM, `status.observedGeneration` is "the generation observed by the vmi when started" (`kubevirt.io/api` v1.10 `core/v1/types.go`). It stays behind after any change that needs a restart, until the next power cycle. The provider read it as "KubeVirt has not caught up". So after a disk was added to a running machine, `UpToDate` reported `Pending` alongside the correct `RequiresPowerOff`. It also stayed `Pending` after an out-of-band edit that the provider had already reverted: `generation=6 observed=1 desired=6`.
+
+The provider now reads `status.desiredGeneration`, which virt-controller sets when it syncs a generation. `RestartRequired` alone reports changes that wait for a restart. Regression test: `TestKubeVirtLagging`.
+
+The live check also confirmed the day-2 disk path on a default KubeVirt v1.10 configuration, without the `DeclarativeHotplugVolumes` gate:
+
+1. The DataVolume is provisioned.
+2. Its volume is written into the VM template.
+3. KubeVirt sets `RestartRequired` ("a non-live-updatable field was changed"), reported as `UpToDate=False/RequiresPowerOff`.
+4. After `PoweredOff` and then `PoweredOn` on the portable object, the disk is attached and the status is `UpToDate=True/Applied`.
+
 ## Real-run result
 
 On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s:

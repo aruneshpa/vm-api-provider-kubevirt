@@ -76,7 +76,7 @@ func AddToManager(mgr ctrl.Manager, opts Options) error {
 	}
 
 	// The core uses the same, older events API; migrate both together.
-	recorder := mgr.GetEventRecorderFor("vm-api-provider-kubevirt")
+	recorder := mgr.GetEventRecorderFor("vm-api-provider-kubevirt") //nolint:staticcheck // see above
 	r := &kubevirtmachine.Reconciler{
 		Client:                mgr.GetClient(),
 		APIReader:             mgr.GetAPIReader(),

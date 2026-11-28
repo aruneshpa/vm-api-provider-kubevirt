@@ -314,7 +314,7 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 
 	// What KubeVirt has not caught up with yet.
 	if vm != nil {
-		if vm.Status.ObservedGeneration != 0 && vm.Status.ObservedGeneration < vm.Generation {
+		if kubevirtLagging(vm) {
 			is.add(reasonPending, "KubeVirt has not yet observed the latest change")
 		}
 		for _, c := range vm.Status.Conditions {
@@ -351,6 +351,16 @@ func isTrue(m *kvmv1.KubeVirtMachine, t string) bool {
 		}
 	}
 	return false
+}
+
+// kubevirtLagging reports that virt-controller has not yet processed the VM's
+// latest generation. It reads desiredGeneration, which virt-controller sets
+// when it syncs a generation. observedGeneration means something else in
+// KubeVirt: the generation the running VMI was started from, or last
+// live-updated to. It stays behind until a restart whenever a change needs
+// one, and RestartRequired already reports that.
+func kubevirtLagging(vm *kubevirtv1.VirtualMachine) bool {
+	return vm.Status.DesiredGeneration != 0 && vm.Status.DesiredGeneration < vm.Generation
 }
 
 func attachedVolumes(vm *kubevirtv1.VirtualMachine) map[string]bool {

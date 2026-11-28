@@ -222,3 +222,30 @@ func TestClassify(t *testing.T) {
 func forbidden(msg string) error {
 	return apierrors.NewForbidden(schema.GroupResource{Group: "kubevirt.io", Resource: "virtualmachines"}, "x", errors.New(msg))
 }
+
+// TestKubeVirtLagging pins the generation semantics found on a real cluster:
+// observedGeneration is the generation the running VMI was started from, and
+// it stays behind after any change that needs a restart. Reading it as "not
+// yet observed" reported Pending until the next power cycle.
+func TestKubeVirtLagging(t *testing.T) {
+	vm := func(gen, observed, desired int64) *kubevirtv1.VirtualMachine {
+		v := &kubevirtv1.VirtualMachine{}
+		v.Generation = gen
+		v.Status.ObservedGeneration, v.Status.DesiredGeneration = observed, desired
+		return v
+	}
+	cases := map[string]struct {
+		vm   *kubevirtv1.VirtualMachine
+		want bool
+	}{
+		"synced, VMI started from an older generation": {vm(6, 1, 6), false},
+		"virt-controller has not synced the latest":    {vm(6, 1, 5), true},
+		"never synced":  {vm(1, 0, 0), false},
+		"fully in step": {vm(3, 3, 3), false},
+	}
+	for name, tc := range cases {
+		if got := kubevirtLagging(tc.vm); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
