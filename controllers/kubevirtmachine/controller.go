@@ -332,7 +332,7 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 
 	// What KubeVirt has not caught up with yet.
 	if vm != nil {
-		if kubevirtLagging(vm) {
+		if kubevirtLagging(vm, vmi != nil) {
 			is.add(reasonPending, "KubeVirt has not yet observed the latest change")
 		}
 		for _, c := range vm.Status.Conditions {
@@ -377,8 +377,13 @@ func isTrue(m *kvmv1.KubeVirtMachine, t string) bool {
 // KubeVirt: the generation the running VMI was started from, or last
 // live-updated to. It stays behind until a restart whenever a change needs
 // one, and RestartRequired already reports that.
-func kubevirtLagging(vm *kubevirtv1.VirtualMachine) bool {
-	return vm.Status.DesiredGeneration != 0 && vm.Status.DesiredGeneration < vm.Generation
+//
+// virt-controller syncs desiredGeneration only while a VMI exists. A change
+// made while the machine is stopped therefore leaves it behind until the next
+// start (verified on KubeVirt v1.10), and is not lag: a stopped machine takes
+// its whole spec at the next start.
+func kubevirtLagging(vm *kubevirtv1.VirtualMachine, vmiExists bool) bool {
+	return vmiExists && vm.Status.DesiredGeneration != 0 && vm.Status.DesiredGeneration < vm.Generation
 }
 
 func attachedVolumes(vm *kubevirtv1.VirtualMachine) map[string]bool {

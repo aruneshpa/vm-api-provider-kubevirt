@@ -8,7 +8,7 @@
 | **Proposed changes** | §16: a KubeVirt VM template on `KubeVirtMachine`, and a portable-precedence rule for the VM API contract. Spec `002-kubevirtmachine-template`. **Not implemented.** Everything not marked *Proposed* describes the code as it is. |
 | **Audience** | KubeVirt maintainers and reviewers, and anyone evaluating where this sits relative to KubeVirt |
 
-This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F22) that supports it, so it can be checked. Where something has not been verified, the document says so.
+This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F23) that supports it, so it can be checked. Where something has not been verified, the document says so.
 
 ## 1. Summary
 
@@ -41,7 +41,7 @@ flowchart TB
 ```
 
 - **It uses upstream KubeVirt as is.** The e2e harness installs the KubeVirt v1.10.0 and CDI v1.66.1 release manifests from GitHub releases (`hack/e2e/up.sh`). It does not patch, rebuild, or reconfigure them beyond ordinary administrator settings:
-  - in the KubeVirt CR: `vmStateStorageClass`, plus `useEmulation` and the `Sidecar` feature gate for the laptop profile only;
+  - in the KubeVirt CR: `vmStateStorageClass`, plus `useEmulation: true` and the `Sidecar` feature gate for the laptop profile;
   - in CDI: `claimPropertySets` on the StorageProfile of kind's `local-path` class, which CDI does not recognize (F13).
 - **It only consumes KubeVirt's public API.** It imports the Go types `kubevirt.io/api` and `kubevirt.io/containerized-data-importer-api`. It contains:
   - no virt-handler, virt-launcher, libvirt, or QEMU code;
@@ -49,8 +49,8 @@ flowchart TB
   - no CRDs in KubeVirt's API groups;
   - no node agents.
 
-  The whole provider is about 2,900 non-blank, non-comment lines of Go, including its CRD types.
-- **Its imperative calls are three KubeVirt subresources:** `virtualmachines/stop` (for a hard stop), `virtualmachineinstances/pause`, and `virtualmachineinstances/unpause` (`internal/kubevirt/client.go`). Everything else goes through ordinary objects: server-side apply of a `kubevirt.io` VirtualMachine, creation of CDI DataVolumes, and Secrets.
+  The whole provider is about 2,900 non-blank, non-comment lines of Go, including its CRD types but excluding tests and generated deepcopy code.
+- **Its imperative calls are three KubeVirt subresources:** `virtualmachines/stop` (for a hard stop), `virtualmachineinstances/pause`, and `virtualmachineinstances/unpause` (`internal/kubevirt/client.go`). Everything else goes through ordinary objects: server-side apply of a `kubevirt.io` VirtualMachine, creation of CDI DataVolumes and Secrets, and metadata and size patches on those DataVolumes and their PVCs.
 - **KubeVirt does all the virtualization:** scheduling, the virt-launcher pod, the domain, devices, live migration, instancetypes and preferences, cloud-init delivery, and so on. CDI does all the disk provisioning: import, clone, and the snapshot source.
 
 **How this differs from the vSphere case.** On vSphere, VM Operator already was the Kubernetes controller for VMs, and it was adapted, with small changes, to serve the VM API contract itself. Here KubeVirt was not changed at all. A separate translator does that job, on top of KubeVirt's public API. The VM Operator-equivalent path for KubeVirt would be KubeVirt serving the contract natively, which §14 discusses as the first alternative. This provider exists because KubeVirt does not serve the contract today, not because it re-implements KubeVirt. §16.6 explains why native support is the goal and this shim is a transition path.
@@ -64,7 +64,7 @@ A reviewer should know where the provider does more than pass a value through. E
 | It reads the DataSource labels `instancetype.kubevirt.io/default-instancetype` and `default-preference` itself, instead of setting `inferFromVolume`. | KubeVirt clears `inferFromVolume` after applying it, so a server-side apply would re-assert it on every reconcile. | F5, `resolve.go:defaultsFromImage` |
 | It renders cloud-init `network-config` v2 from the portable network fields. | The portable API expresses static addresses, gateways, DHCP and DNS. KubeVirt delivers network-data but does not author it. | `cloudinit.go:renderNetworkData` |
 | It copies the user's cloud-init Secret into a derived Secret. | KubeVirt reads only fixed key names (`userdata`/`userData`, `networkdata`/`networkData`), and the portable API lets users choose the key. | F4, `controller.go:ensureSecrets` |
-| It derives a MAC address for each NIC: `02:` plus 40 bits of SHA-256 over the machine UID and the interface name. | The rendered network-config matches NICs by MAC, because the order in which a guest enumerates NICs is not under the provider's control. | `intent.go:deterministicMAC` |
+| Unless `KubeVirtMachine.spec.interfaces[].macAddress` overrides it, it derives a MAC address for each NIC: `02:` plus 40 bits of SHA-256 over the machine UID and the interface name. | The rendered network-config matches NICs by MAC, because the order in which a guest enumerates NICs is not under the provider's control. | `intent.go:deterministicMAC` |
 | It maps VMI phase and conditions onto its own reason vocabulary. | The VM API status contract has a fixed shape. The mapping is a first-match table (§8.1). | `observe.go:observe` |
 | It uses standalone DataVolumes, not `dataVolumeTemplates`. | Templates are deleted with the VM, which cannot honor `deleteOnTermination: false`. | F8, `disks.go` |
 
@@ -79,7 +79,7 @@ VM API (`vm-api.io/v1alpha1`) defines a portable `VirtualMachine`:
 - cloud-init bootstrap and SSH keys;
 - desired power state, failure domain, scheduling hints, and tags.
 
-The VM API core controller is generic and never imports provider types. It adopts a provider object named by `spec.infrastructureRef`, mirrors a fixed set of status paths (the "status contract") back onto the portable object, and coordinates deletion. Other providers exist or are in progress for vSphere (VM Operator), AWS, and Proxmox; this is the KubeVirt one. In the vocabulary of Cluster API, the portable object is the `Machine`, the core is the Machine controller, and `KubeVirtMachine` is the infrastructure machine.
+The VM API core controller is generic and never imports provider types. It adopts a provider object named by `spec.infrastructureRef`, mirrors a fixed set of status paths (the "status contract") back onto the portable object, and coordinates deletion. Providers for vSphere (VM Operator), AWS and Proxmox are referenced in `docs/findings.md` (F1, F6, F19) as prior art; this is the KubeVirt one. In the vocabulary of Cluster API, the portable object is the `Machine`, the core is the Machine controller, and `KubeVirtMachine` is the infrastructure machine.
 
 ## 3. Components and deployment
 
@@ -100,7 +100,7 @@ flowchart LR
 | Manager binary | `cmd/manager/main.go` | Flags: `--leader-elect`, `--enable-vm-api-core` (default true), `--watch-namespaces`, `--image-source-namespaces`, `--max-concurrent-reconciles` (default 4), `--sync-period` (default 10m). |
 | VM API core controller | `vmcore.AddToManager`, from the VM API module | **Optional.** By default it is bundled into the provider's process (`config/default`), for a one-step install. With `--enable-vm-api-core=false` (`config/provider-only`), the provider runs alone, alongside a core deployed on its own. Either way, exactly one core must run against a cluster's `vm-api.io` objects. See §3.1. |
 | API waiter | `controllers/controllers.go:waiter` | Polls discovery every 10 s for `virtualmachines.kubevirt.io`, `virtualmachineinstances.kubevirt.io` and `datavolumes.cdi.kubevirt.io`, then registers the provider controller. Until then, `/readyz` fails and names what is missing. It runs on every replica, so a standby becomes ready (F14). |
-| KubeVirtMachine controller | `controllers/kubevirtmachine/` | Code layout: `intent` reads, `resolve` checks references, `disks`, `render` (a pure function), `controller` (apply and power), `observe`, `conditions`, `delete`. |
+| KubeVirtMachine controller | `controllers/kubevirtmachine/` | Code layout: `intent` reads, `resolve` checks references, `disks`, `render` (a pure function), `cloudinit`, `naming`, `controller` (apply and power), `observe`, `conditions`, `delete`. |
 | CRD | `config/crd/bases/infrastructure.kubevirt.vm-api.io_kubevirtmachines.yaml` | `KubeVirtMachine`, short name `kvm`, category `vm-api` |
 
 ### 3.1 Where the core runs
@@ -191,13 +191,13 @@ Child names are computed only from the `KubeVirtMachine` name and UID, plus the 
 
 | Object | Name | Notes |
 |---|---|---|
-| `kubevirt.io` VirtualMachine | the `KubeVirtMachine` name, if that is a DNS-1123 label | Otherwise the name is sanitized, truncated, and given `-<5 hex chars of hash(UID)>`. |
+| `kubevirt.io` VirtualMachine | the `KubeVirtMachine` name, if that is a DNS-1123 label | Otherwise the name is sanitized, truncated, and given `-<5 hex chars of hash(UID)>`. Any child name below that would exceed 63 characters is shortened the same way. A portable disk or interface name that has to be sanitized gets a hash of the portable name, not of the UID (`naming.go:componentName`). |
 | Boot DataVolume and PVC | `<vm>-boot` | |
 | Data DataVolume and PVC | `<vm>-disk-<disk>` | The `disk-` infix keeps a data disk named `boot` distinct. |
 | Secrets | `<vm>-cloudinit`, `<vm>-ssh` | |
 | VM volumes | `boot`, `disk-<disk>`, `cloudinit` | |
 
-Every child carries the label `infrastructure.kubevirt.vm-api.io/machine=<KubeVirtMachine>` and the label `vm-api.io/virtual-machine=<portable VM>`. Disks also carry these annotations:
+The VM, its VMI template, the DataVolumes and the Secrets carry the label `infrastructure.kubevirt.vm-api.io/machine=<KubeVirtMachine>` and the label `vm-api.io/virtual-machine=<portable VM>`. The provider labels PVCs with the machine label and the tags only (`disks.go`); whether CDI copies the other DataVolume labels onto the PVC was not checked. Disks also carry these annotations:
 - `…/machine-uid`, which records ownership even when there is no owner reference;
 - `…/source-fingerprint`, a hash of the source kind, source name and storage class;
 - `cdi.kubevirt.io/storage.bind.immediate.requested: "true"`.
@@ -208,7 +208,7 @@ A retained disk gets the label `…/retained-from=<machine>` on both its DataVol
 
 ## 5. Integration points with KubeVirt
 
-This is the complete list of what the provider reads or writes in KubeVirt, CDI and the storage and network APIs. It comes from the RBAC markers in `controller.go` and the code paths that use them. The ClusterRole also covers `events`, the leader-election `leases`, `KubeVirtMachines`, and the `vm-api.io` VirtualMachines, including the permissions the bundled core needs (§10.1).
+This is the complete list of what the provider reads or writes in KubeVirt, CDI and the storage and network APIs. It comes from the RBAC markers in `controller.go` and the code paths that use them, except `datavolumes/source`, which an administrator grants (see its row). The ClusterRole also covers `events`, the leader-election `leases`, `KubeVirtMachines`, and the `vm-api.io` VirtualMachines, including the permissions the bundled core needs (§10.1).
 
 | API | Verbs | Used for |
 |---|---|---|
@@ -255,7 +255,7 @@ What it does **not** use:
 | `template.spec.domain.devices.interfaces`, `template.spec.networks` | from `network.interfaces` |
 | `template.spec.accessCredentials` | when `sshPublicKeys` is set |
 
-The provider sets nothing else. Fields it does not set are not owned by its field manager, and other writers keep them. That was verified on the live cluster: an out-of-band `autoattachSerialConsole: false` survived reconciles.
+Rows not shown above, but also written: `bootOrder` (1 on the boot disk; or, when the boot disk is blank, 2 on the boot disk and 1 on the first NIC), the empty `disk: {}` target on each disk, an empty `domain.resources: {}`, and `domain.features` written whole, which includes `acpi: {}`, when Secure Boot is on (`testdata/golden/`). Beyond these, the provider sets nothing else. Fields it does not set are not owned by its field manager, and other writers keep them. That was verified on the live cluster: an out-of-band `autoattachSerialConsole: false` survived reconciles.
 
 **The KubeVirt CRD lists are atomic.** `volumes`, `networks`, `domain.devices.disks` and `domain.devices.interfaces` have no `x-kubernetes-list-type`, so server-side apply treats each as atomic. Because the provider applies with `ForceOwnership`, **it is the sole writer of those four lists**. Verified live: a volume and disk added with `kubectl patch` were removed within seconds, and the VM's generation went up by 2. This is intended, since the portable object is the source of truth. It also means some KubeVirt workflows that edit these lists on the VM conflict with the provider (§12.3). Direct user edits to the spec are now refused up front by an admission policy, rather than accepted and then reverted (§10.4).
 
@@ -294,7 +294,7 @@ The steps in more detail:
 - **`applyObservedPower`** settles two cases that depend on the running state: a Soft power-off is refused while the VM runs, and `Suspended` is blocked while it is off.
 - **`resolve`** checks the DataSource and the namespace allowlist, the snapshot, the NAD, the instancetype and preference, the StorageClass, and the user's Secrets.
 - **`reconcileDisks`** creates missing DataVolumes, adopts its own or reports a conflict, pins PVC UIDs, grows disks, sets the VAC, and retains removed disks.
-- **Attach rule.** A disk this machine cannot use is never attached. That is a disk whose DataVolume belongs to someone else, or whose create was refused. It blocks the apply only if the VM must name it: at creation, or when it is already attached. A day-2 disk is just left out.
+- **Attach rule.** A disk this machine cannot use is never attached. That is a disk whose DataVolume belongs to someone else, or whose create was refused. It blocks the apply only if the VM must name it: before the first boot, or when it is already attached. A day-2 disk is just left out.
 - **Blocked** means one of:
   - a blocking issue from intent or resolve (`InvalidConfiguration`, `Unauthorized`, `ReferenceNotFound`, or a `NameConflict` on the VM);
   - an unusable disk the VM must name;
@@ -306,7 +306,7 @@ The steps in more detail:
 
 The loop has these properties:
 - **Level-triggered and idempotent.** Every imperative operation is decided from observed state, so a lost status write never repeats it (`powerBeforeApply`).
-- **No silent drops.** A portable field the provider cannot honor goes into `UpToDate=False/UnsupportedByProvider`, with the field path and the reason (`intent.go`).
+- **No silent drops, with one known exception.** A portable field the provider cannot honor goes into `UpToDate=False/UnsupportedByProvider`, with the field path and the reason (`intent.go`). The exception is in §13, item 12.
 - **Rejections are not hammered.** If KubeVirt rejects the payload as invalid (`422`, `400`, or a webhook denial), its hash is recorded. The same payload is not re-sent for 15 minutes, or until it changes (`applyVM`).
 - **Imperative operations back off.** A failed stop, pause or unpause backs off exponentially from 30 s to 15 min, and the backoff is recorded in status (`recordOp`).
 
@@ -338,19 +338,19 @@ sequenceDiagram
     C->>API: mirror onto portable VM status Ready, InfrastructureReady, UpToDate, powerState, addresses
 ```
 
-Every disk listed at creation is attached at creation. The VMI waits for its DataVolumes in the usual KubeVirt way.
+Every disk listed before the first boot is attached from the start. The VMI waits for its DataVolumes in the usual KubeVirt way.
 
 ### 7.2 Day 2
 
 | Change on the portable object | What happens | Verified |
 |---|---|---|
 | `powerState` set to `PoweredOff`, with `TrySoft` | `runStrategy: Halted`. KubeVirt shuts the guest down through ACPI and forces it off after `terminationGracePeriodSeconds`. | e2e |
-| `powerState` set to `PoweredOff`, with `Hard` | `stop{gracePeriod: 0}` **before** the apply, then `Halted` (F9) | e2e |
+| `powerState` set to `PoweredOff`, with `Hard` | `stop{gracePeriod: 0}` **before** the apply, then `Halted` (F9) | e2e (outcome and timing). The zero grace period: envtest. The ordering: **none** |
 | `powerState: Suspended` | `pause` after the apply | e2e |
 | `powerState` back to `PoweredOn` | `runStrategy` from the `KubeVirtMachine` (`Always` by default), and `unpause` for a `PausedByUser` VMI | e2e |
 | a disk added to `disks[]` | The DataVolume is created and attached once it has `Succeeded`. On a default KubeVirt v1.10 configuration, KubeVirt sets `RestartRequired`, which is reported as `UpToDate=False/RequiresPowerOff`. A power cycle attaches the disk. | live (F20) |
 | a disk removed from `disks[]` | The disk is detached and **retained**, even when `deleteOnTermination` is true. A list edit never destroys data. | envtest |
-| `sizeGiB` increased | The PVC request is patched (it is never shrunk), and `Resizing` is shown until capacity catches up. A StorageClass without `allowVolumeExpansion` gives `UnsupportedByProvider`. | envtest for growth. In e2e, the assertion accepts either the refusal or `growing`, so it does not prove the refusal path. |
+| `sizeGiB` increased | The PVC request is patched (it is never shrunk), and `Resizing` is shown until capacity catches up. A StorageClass without `allowVolumeExpansion` gives `UnsupportedByProvider`. | envtest for growth. In e2e, the assertion accepts either the refusal or `growing`, so it does not prove the refusal path. The refusal: **none** |
 | `volumeAttributesClassName` | The PVC's `volumeAttributesClassName` is patched, and `Modifying` is shown until it is current. Pruning by the server is detected. | **not tested** |
 | CPU or memory | written to the VM template. KubeVirt decides between a live update and `RestartRequired`. | **not verified** |
 
@@ -396,7 +396,7 @@ These rules hold during deletion:
 | A PVC is re-created by CDI during a cross-namespace clone (ObjectTransfer) | Not a loss. The UID is pinned only after the DataVolume has `Succeeded` (F15). | e2e and envtest |
 | The VM's spec is edited directly by a user | Refused at admission (§10.4). Before the policy existed, the four atomic lists were reverted on the next reconcile (§5.1). | live, and e2e for the refusal |
 | The VM's spec is changed through `virtctl` (`start`, `stop`, `addvolume --persist`) | Allowed at admission, because the write arrives as KubeVirt's virt-api. The provider reverts it on the next reconcile. | live (`virtctl stop`) |
-| The guest shuts itself down | With `Always`, KubeVirt restarts it. With `RerunOnFailure`, it stays down and is reported as `GuestShutdown`. | unit |
+| The guest shuts itself down | With `Always`, KubeVirt restarts it (KubeVirt behavior, not tested here). With `RerunOnFailure`, it stays down and is reported as `GuestShutdown`. | unit (the `GuestShutdown` mapping) |
 | The provider is down | KubeVirt keeps running the guests. Only reconciliation and status reporting pause. | by design |
 
 ## 8. Status and conditions
@@ -407,7 +407,7 @@ The provider writes the contract paths on `KubeVirtMachine.status`, and the core
 |---|---|
 | `providerID` | `kubevirt://<namespace>/<vm>` |
 | `powerState` | `PoweredOn`, `PoweredOff`, `Suspended`, or empty while provisioning |
-| `addresses[]` | One `InternalIP` for each address on each VMI interface, attributed to its portable interface. IPv6 link-local addresses are skipped. |
+| `addresses[]` | One `InternalIP` for each address on each VMI interface, attributed to its portable interface. Link-local addresses (IPv6 `fe80::/10` and IPv4 `169.254.0.0/16`) are skipped, and addresses are reported only while the VMI runs. |
 | `providerMetadata` | `kubevirt.io/node`, `printable-status`, `agent-connected`, `guest-os`, `instancetype-revision`, `migration-target-node` |
 | condition `InfrastructureReady` | Converged to the desired power state and healthy (§8.1) |
 | condition `UpToDate` | Everything requested has been applied (§8.2) |
@@ -440,7 +440,7 @@ On the portable object, **both `Ready` and `InfrastructureReady` mirror the prov
 | 16 | No VMI, a final VMI not matched above (for example under `Always`), or a VMI in Pending, Scheduling, Scheduled or an unset phase | Off | False | `Starting` |
 | — | anything else | — | Unknown | `Unknown` |
 
-Decisions use the VMI's phase and conditions. The VM's `printableStatus` is used only to choose a reason, because it is a lagging summary. The most important blocking issue (§6) replaces this result in two cases: when no VM exists yet, and whenever that issue is `DiskLost` (`controller.go:setStatus`).
+Decisions use the VMI's phase and conditions. The VM's `printableStatus` is used only among not-ready outcomes, to choose a reason and whether `powerState` is empty or `PoweredOff`. It is never used to decide that the machine is running or ready, because it is a lagging summary. The most important blocking issue (§6) replaces this result in two cases: when no VM exists yet, and whenever that issue is `DiskLost` (`controller.go:setStatus`).
 
 ### 8.2 `UpToDate`
 
@@ -460,32 +460,32 @@ Before the machine has been compared with the portable object, the condition is 
 
 How the outstanding issues are detected:
 - `RequiresPowerOff` comes from the VM's `RestartRequired=True` condition, with KubeVirt's message appended.
-- `Pending` means `status.desiredGeneration < metadata.generation` on the VM: virt-controller has not synced the latest change yet. `observedGeneration` is deliberately not used. In KubeVirt it is the generation the running VMI was started from, and it stays behind after any change that needs a restart (F20).
+- `Pending` means `status.desiredGeneration < metadata.generation` on the VM while a VMI exists: virt-controller has not synced the latest change yet. With no VMI, KubeVirt does not sync generations at all, and a stopped machine takes its whole spec at the next start, so nothing is pending (F23). `observedGeneration` is deliberately not used. In KubeVirt it is the generation the running VMI was started from, and it stays behind after any change that needs a restart (F20).
 
 ## 9. Field mapping and support
 
 How far each row has been verified:
 
-- **e2e**: `make e2e` or the recorded demo, on kind with rootful Podman and KubeVirt in emulation on an M1 (arm64, no KVM), with a Fedora 44 guest. The guest checks run inside it over SSH.
+- **e2e**: `make e2e` or the recorded demo, on kind with rootful Podman and KubeVirt in emulation on Apple Silicon (arm64, no KVM), with a Fedora 44 guest. The guest checks run inside it over SSH.
 - **live**: checked by hand on that same cluster.
 - **envtest**: a real API server with the KubeVirt and CDI CRDs, but no KubeVirt or CDI controllers.
-- **unit**: rendering and observation tables only.
+- **unit**: Go tests with no API server: rendering (golden files), intent reading, naming, and the observation tables. The recorded demo asserts nothing, so no row relies on it.
 - **none**: not exercised.
 
 | Portable field | KubeVirt mapping | Not applied, or blocked, when | Verified |
 |---|---|---|---|
-| `instanceType.resources` | `domain.cpu.sockets`, `domain.memory.guest` | — | e2e |
+| `instanceType.resources` | `domain.cpu.sockets`, `domain.memory.guest` | — | e2e (boots). The rendered values: envtest and golden |
 | `instanceType.name` | `spec.instancetype`, with the kind from `KubeVirtMachine.spec.instancetypeKind` | The instancetype is missing: `ReferenceNotFound` | **none** |
-| `instanceType` unset | the instancetype from the DataSource label `default-instancetype` | The label is absent: `InvalidConfiguration` | unit (rendering, with the instancetype injected). The label lookup and the missing-label error: **none** |
-| preference | `KubeVirtMachine.spec.preference`, or the DataSource label `default-preference` | — | envtest |
-| `firmware.type: UEFI` | `bootloader.efi`, `persistent: true` (needs `vmStateStorageClass`) | Changing it on an existing machine: `UnsupportedByProvider` | e2e (`/sys/firmware/efi`) |
+| `instanceType` unset | the instancetype from the DataSource label `default-instancetype` | The label is absent: `InvalidConfiguration` | unit (rendering, with the instancetype injected). The `default-instancetype` label lookup and the missing-label error: **none** |
+| preference | `KubeVirtMachine.spec.preference`, or the DataSource label `default-preference` | — | envtest (the DataSource label). `spec.preference`: **none** |
+| `firmware.type: UEFI` | `bootloader.efi`, `persistent: true` (needs `vmStateStorageClass`) | A change of `type` is refused at admission by the VM API CRD. A `type` first set after creation that disagrees with what the machine runs: `UnsupportedByProvider` | e2e (`/sys/firmware/efi`). The refusals: **none** |
 | `firmware.type: BIOS` | `bootloader.bios` | the same | unit |
 | `firmware.secureBoot` | `efi.secureBoot`, `features.smm` | x86 only in KubeVirt | unit (**not on a cluster**) |
 | `firmware.tpm` | `devices.tpm.persistent: true` | arm64 QEMU has no TPM model (F17) | unit (**not on a cluster**) |
 | `bootDisk.source.image` | a DataVolume `sourceRef` to `cdi.kubevirt.io/DataSource`, which must be in the machine's namespace | Another kind: `InvalidConfiguration`. Source namespace not allowed: `InvalidConfiguration` | e2e (cross-namespace clone) |
 | `*.source.snapshot` | a DataVolume `source.snapshot` in the same namespace | Another kind: `InvalidConfiguration` | unit (wrong-kind rejection only). Rendering: **none** |
-| `*.source.blank` | a DataVolume `source.blank`. A blank boot disk puts the first NIC first in the boot order. | — | e2e (data disk) |
-| `*.sizeGiB` | the DataVolume `storage.resources.requests`; grown on the PVC on day 2 | No expansion: `UnsupportedByProvider` | e2e (initial size). Growth: envtest |
+| `*.source.blank` | a DataVolume `source.blank`. A blank boot disk puts the first NIC first in the boot order. | — | e2e (data disk). The boot order: golden only |
+| `*.sizeGiB` | the DataVolume `storage.resources.requests`; grown on the PVC on day 2 | No expansion: `UnsupportedByProvider` | e2e (initial size). Growth: envtest. The refusal: **none** |
 | `*.storageClassName` | the DataVolume `storage.storageClassName`. CDI's StorageProfile supplies access and volume modes (F13). | — | e2e |
 | `*.volumeAttributesClassName` | the PVC's `spec.volumeAttributesClassName` | Pruned by the server: `UnsupportedByProvider` | **none** |
 | `*.deleteOnTermination: false` | no owner reference, and retained on delete | — | e2e |
@@ -497,11 +497,11 @@ How far each row has been verified:
 | `network.hostName` | VMI `hostname` = the first label. An FQDN goes into generated cloud-config. | An FQDN together with user-supplied `userData`: `UnsupportedByProvider` | e2e |
 | `bootstrap.cloudInit.userData` | copied to the `userdata` key of `<vm>-cloudinit`, NoCloud by default | — | e2e |
 | `bootstrap.cloudInit.networkData` | copied to the `networkdata` key. It supersedes the rendered network-config, and `UpToDate` notes it (naming categories of field, not each field set). | — | unit |
-| `sshPublicKeys` | `<vm>-ssh` and `accessCredentials`, propagated by NoCloud (default), ConfigDrive, or QEMU guest agent | — | e2e (NoCloud). ConfigDrive: unit. Guest agent: **none** |
-| `failureDomain` | `nodeSelector[topology.kubernetes.io/zone]`, with the key overridable | No node matches: `WaitingForCapacity` | e2e (single node) |
-| `scheduling.spot` | — | `UnsupportedByProvider` | e2e (demo) |
-| `tags` | labels on the VM, DataVolumes and PVCs | Not a valid label, or a reserved prefix: `UnsupportedByProvider` | unit (rejection only). The labels themselves: **none** |
-| `powerState`, `powerOffMode` | §7.2 | `Soft` while running: withheld, `UnsupportedByProvider` (F6). `Suspended` from off: `InvalidPowerTransition` | e2e (TrySoft, Hard, suspend). Soft withheld: envtest. Suspend from off: unit |
+| `sshPublicKeys` | `<vm>-ssh` and `accessCredentials`, propagated by NoCloud (default), ConfigDrive, or QEMU guest agent | — | e2e (NoCloud). ConfigDrive: unit (intent only). Guest agent: **none** |
+| `failureDomain` | `nodeSelector[topology.kubernetes.io/zone]`, with the key overridable | No node matches: `WaitingForCapacity` | e2e (single node). The key override: **none**. `WaitingForCapacity`: unit |
+| `scheduling.spot` | — | `UnsupportedByProvider` | unit |
+| `tags` | labels on the VM, DataVolumes and PVCs | Not a valid label, or a reserved prefix: `UnsupportedByProvider` | unit (rejection; labels on the VM and DataVolumes, through golden files). PVC labels: **none** |
+| `powerState`, `powerOffMode` | §7.2 | `Soft` while running: withheld, `UnsupportedByProvider` (F6). `Suspended` from off: `InvalidPowerTransition` | e2e (TrySoft, Hard, suspend). Soft withheld: envtest. Suspend from off: unit (the intent flag; the `InvalidPowerTransition` reason: **none**) |
 
 `KubeVirtMachine.spec` settings, which have no portable equivalent:
 - `instancetypeKind`
@@ -535,7 +535,7 @@ CDI authorizes a clone as the identity that creates the DataVolume, which is thi
 
 The administrator also grants `create` on `datavolumes/source` **only** in those namespaces (F10). The e2e harness does exactly this for `golden-images`.
 
-CDI also accepts `create pods` in the source namespace as clone permission, so the provider must not be given pods access elsewhere.
+CDI also accepts `create pods` in the source namespace as clone permission for a PVC source (for a snapshot source it needs `create` on both pods and PVCs; `authorize_utils.go` in the CDI API module), so the provider must not be given pods access elsewhere.
 
 ### 10.3 Other guards
 
@@ -553,7 +553,7 @@ It matches UPDATEs of `kubevirt.io` VirtualMachines that carry the label `infras
 
 Exempt from the policy:
 - **The provider's service account.**
-- **KubeVirt's service accounts** (`system:serviceaccount:kubevirt:*`). `virtctl start`, `stop` and `addvolume` are served by KubeVirt's aggregated API server, virt-api. Kube-apiserver admission does not see those subresource calls; it sees only virt-api's resulting write, under virt-api's own identity. That write cannot be told apart from KubeVirt's internal writes. The provider's own hard stop takes this path too.
+- **Every service account in the `kubevirt` namespace** (`system:serviceaccount:kubevirt:*`), which is where KubeVirt's components run. Status writes never reach the policy at all, because it matches `virtualmachines`, not `virtualmachines/status`. `virtctl start`, `stop` and `addvolume` are served by KubeVirt's aggregated API server, virt-api. Kube-apiserver admission does not see those subresource calls; it sees only virt-api's resulting write, under virt-api's own identity. That write cannot be told apart from KubeVirt's internal writes. The provider's own hard stop takes this path too.
 
 So `virtctl` changes to the VM are still accepted, then reverted by the provider. On OpenShift Virtualization, KubeVirt runs in `openshift-cnv`; edit the policy's `kubevirtServiceAccounts` variable to match.
 
@@ -612,7 +612,7 @@ These act on the VMI, or are read-only, and do not edit the provider-owned VM fi
 
 These are listed so that reviewers do not have to find them.
 
-1. **The `vm` and `vms` short names collide.** Both CRDs declare them, the kinds share the name `VirtualMachine`, and the objects usually share a name. `kubectl get vm` resolves to KubeVirt with a warning. Proposal: drop the short names from the `vm-api.io` CRD. That is a one-line change in the VM API core, not yet made.
+1. **The `vm` and `vms` short names collide.** Both CRDs declare them, the kinds share the name `VirtualMachine`, and the objects usually share a name. `kubectl get vm` resolves to KubeVirt with a warning. Proposal: drop the short names from the `vm-api.io` CRD. That is a one-marker change in the VM API core (`virtualmachine_types.go`), plus regenerating its CRD and the copy in `config/crd/vm-api/`. Not yet made.
 2. **Core packaging.** The core is bundled by default, which is a packaging choice, not a requirement (§3.1). To run several providers in one cluster, deploy the core on its own and every provider with `--enable-vm-api-core=false`. The VM API repository ships the core binary (`controller/main.go`) but no deployment manifests yet, and that binary has no leader election, so it should run as a single replica for now.
 3. **The ClusterRole is cluster-wide even with `--watch-namespaces`**, and it includes Secret writes (§10.1).
 4. **The provider is the sole writer of the VM's spec.** The admission policy refuses direct user edits, but `virtctl` edits arrive as virt-api and can only be reverted afterwards (§10.4). That still rules out persistent hotplug, and probably restore (§12.3). Two KubeVirt-side improvements would help:
@@ -621,18 +621,41 @@ These are listed so that reviewers do not have to find them.
 5. **arm64:**
    - KubeVirt accepts `devices.tpm` on arm64, but libvirt then refuses the domain (F17). The provider could report `UnsupportedByProvider` up front from `KubeVirt.status.defaultArchitecture`; today it surfaces virt-handler's error instead.
    - Stock KubeVirt v1.10 cannot run an arm64 guest without KVM (F18). The laptop profile uses an `onDefineDomain` hook sidecar, which production clusters do not need.
-6. **It has never run on x86 or KVM.** The `full` profile in `hack/e2e/up.sh`, which adds Secure Boot and TPM, has not run. Nor have multi-node failure domains, live migration, VolumeAttributesClass, snapshot sources, ConfigDrive, guest-agent SSH, instancetype names, or tag labels. §9 has the per-row status.
+6. **It has never run on x86 or KVM.** The `full` profile has not run: `hack/e2e/up.sh` then installs KubeVirt without emulation, and `test/e2e/e2e_test.go` adds Secure Boot and TPM. Nor have multi-node failure domains, live migration, VolumeAttributesClass, snapshot sources, ConfigDrive, guest-agent SSH, instancetype names, or tag labels on PVCs. §9 has the per-row status.
 7. **Retained-disk re-adoption keys on name and fingerprint only** (§7.3).
 8. **The portable API has no restart operation.** A reboot is a power-off followed by a power-on.
 9. **No cross-cluster placement.** The portable VM, its `KubeVirtMachine` and the KubeVirt VM must all live in one cluster (§3.1). There are two possible future designs:
    - The provider object stays local and the provider writes to a remote KubeVirt cluster, using a kubeconfig the provider holds. That keeps the core unchanged.
    - The contract gains a cross-cluster reference, which the core would need a client for.
-10. **A blocking issue also freezes power.** `Unauthorized`, `InvalidConfiguration`, `ReferenceNotFound`, `NameConflict` and `DiskLost` skip the whole apply of the KubeVirt VM (`controller.go`, the `if !blocked` block). `runStrategy` is part of that apply, and the stop, pause and unpause calls (`powerBeforeApply`, `powerAfterApply`) are inside the same block. On an existing VM, a refused portable setting therefore also stops `powerState` changes from taking effect, for example a static prefix that contradicts the network. F21 narrowed which disk and Secret conflicts block, but did not separate power. §16.4 proposes a separate apply for power.
+10. **A blocking issue also freezes power.** The blocking reasons (`Unauthorized`, `InvalidConfiguration`, `ReferenceNotFound`, `NameConflict`, `DiskLost`), together with an unusable disk the VM must name and a derived-Secret name conflict, skip the whole apply of the KubeVirt VM (`controller.go`, the `if !blocked` block). `runStrategy` is part of that apply, and the stop, pause and unpause calls (`powerBeforeApply`, `powerAfterApply`) are inside the same block. On an existing VM, a blocking issue therefore also stops `powerState` changes from taking effect, for example a bare IP with no prefix on a bridge network, or a `failureDomain` that contradicts `nodeSelector`. `UnsupportedByProvider` does not block, and does not freeze power. F21 narrowed which disk and Secret conflicts block, but did not separate power. §16.4 proposes a separate apply for power.
 11. **The rule for overlapping settings is the provider's own, not the contract's.** There are two overlaps today, both refused rather than resolved silently:
     - `KubeVirtMachine.spec.nodeSelector` against the portable `failureDomain`. A disagreement is reported as `InvalidConfiguration` (`intent.go`).
     - Portable `tags` against the provider's own labels. Tag keys starting with `kubevirt.io/` or `vm-api.io/`, or containing `.kubevirt.vm-api.io/`, are not applied, and are reported as `UnsupportedByProvider`.
 
     The VM API contract says nothing about such overlaps, so another provider could resolve them differently. §16.1 proposes a contract rule.
+12. **A `firmware.type` set after creation is dropped silently until the first boot.** If the VM exists without a bootloader and has never booted (`status.effectiveFirmware` is empty), `firmwareToRender` clears the type without adding an issue (`controller.go`). After the first boot, a disagreeing type is reported as `UnsupportedByProvider`. Fix: report it as `RequiresPowerOff` or `UnsupportedByProvider` in that window too.
+
+### 13.1 Open findings from the design review (2026-11-29)
+
+An adversarial review of both repositories found these. None is fixed yet. **Confirmed** means it was checked against the code; **plausible** means it follows from KubeVirt or Kubernetes semantics but was not reproduced. Several assume tenants can write `vm-api.io` VMs and `KubeVirtMachines` but not `kubevirt.io` VMs or Secrets, which is the model the admission policy implies. Where tenants hold both, the security impact is lower.
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| R1 | High | **`UpToDate` and `Ready` can briefly report a stale result as current.** The core stamps mirrored conditions with the generic VM's `generation` (`virtualmachine_controller.go`, `setCondition(..., vm.Generation, ...)`), but nothing says which generic generation the provider acted on. After an edit, the core can mirror the provider's previous `UpToDate=True` under the new generation, so `kubectl wait --for=condition=UpToDate` succeeds early. The provider also reads `RestartRequired` and the lag check from the VM as it was before its own apply. A contract change is needed: providers report the generic generation they acted on, and the core reports `Unknown` until it catches up. | Confirmed |
+| R2 | High | **`kubectl delete <vm-api VM> --cascade=orphan` still deletes the `KubeVirtMachine`, and with it the backend VM and any `deleteOnTermination` disks.** The orphan finalizer strips the owner reference, and `mayDeleteProvider` then sees "mutually linked, no controller", the pre-adoption case, and deletes. Fix in the core: record adoption durably, and honor orphan propagation. | Confirmed |
+| R3 | High | **References are re-resolved on every reconcile, so losing one after provisioning blocks the machine, power included** (§13 item 10). Examples: a deleted userData Secret, a removed golden DataSource, a namespace dropped from `--image-source-namespaces`, or a deleted VolumeSnapshot. The DataSource's `default-instancetype` label is also re-read every time, so a catalog change re-sizes existing VMs at their next restart. Fix: freeze what was resolved once a disk is pinned or the machine has booted, and never let a missing one-shot source block power. | Confirmed |
+| R4 | High | **The admission policy leaves `ownerReferences` and the machine label's value editable.** Removing the controller reference from the `kubevirt.io` VM turns it into a `NameConflict`, which blocks the machine. Deletion then waits forever on the VMI, or, if the VM was stopped, orphans it while its DataVolumes are deleted. Fix: refuse those metadata changes in the policy, and identify the VM in `delete.go` by label and machine UID rather than by owner reference alone. | Confirmed |
+| R5 | Medium | **The provider does not bind its parent by UID.** `parent()` checks the annotation's name and the `infrastructureRef`, but not that the parent is the one holding the controller reference. Re-pointing the annotation of an adopted `KubeVirtMachine` to another `vm-api.io` VM that references it renders that VM's cloud-init and SSH keys onto the first VM's disks. | Confirmed |
+| R6 | Medium | **`DiskLost` does not stop KubeVirt from booting the replaced disk.** It only skips the apply. Under `runStrategy: Always`, virt-controller restarts the VMI by itself after a crash or eviction. Fix: actively apply `Halted` on `DiskLost`. | Plausible |
+| R7 | Medium | **Durable decisions live only in status:** the PVC pin, `firstBootTime`, `effectiveFirmware` and the rejected-inputs hash. A backup restore or a GitOps re-create loses them, so a replaced PVC would be accepted. | Confirmed |
+| R8 | Medium | **Retained disks are re-adopted by name and fingerprint only** (§13 item 7). All blank disks on one StorageClass share a fingerprint, so a new machine with the same name and a blank disk of the same name attaches the old machine's data. Fix: require an explicit opt-in. | Confirmed |
+| R9 | Medium | **Names longer than 63 characters break the machine.** They are written raw as label values (`render.go:childLabels`), so every apply fails with `InvalidConfiguration`. Fix: hash long label values, or limit the name length in the CRDs. | Confirmed |
+| R10 | Medium | **The admission policy covers only UPDATE.** A user with `kubevirt.io` rights can delete the derived VM and quickly create one with an owner reference to the machine and extra fields. The provider adopts it, and server-side apply keeps fields it never set. Separately, a `virtctl` memory-dump or persistent hotplug volume is removed by the next apply, because `volumes` is atomic. | Plausible |
+| R11 | Medium | **The cloud-init Secret is read with the provider's identity.** A user who can create a `vm-api.io` VM but cannot read Secrets can name any Secret in the namespace and read it from inside the guest. Either check the requester's access, or document that creating a VM implies Secret read. | Confirmed |
+| R12 | Low | **A ResourceQuota refusal is classified as `Unauthorized`** (`controller.go:classify`, any 403 that is not a webhook denial), and it blocks. | Confirmed |
+| R13 | Low | **Other findings:**<ul><li>The policy hard-codes the `kubevirt` namespace. On other installs it denies virt-controller's own spec writes, such as start-paused and hotplug.</li><li>The standalone core's RBAC markers lack `virtualmachines/finalizers`, which OwnerReferencesPermissionEnforcement (on by default in OpenShift) requires for `blockOwnerDeletion`.</li><li>Every reconcile sends a server-side apply, with no change predicate.</li><li>A permanent `UpToDate=False` means a 30 s poll forever.</li><li>`templateAnnotations` passes straight through to the virt-launcher pod. Whether a Multus annotation there can widen network attachments was not checked.</li></ul> | Mixed |
+
+Spec 002 was also reviewed; its corrections are in the spec itself.
 
 ## 14. Design alternatives considered
 
@@ -669,7 +692,7 @@ The behaviors marked **live** in this document were checked on the e2e cluster a
 
 ## 16. Proposed: a KubeVirt VM template, and a precedence rule
 
-> **Status: proposed, not implemented.** The design is in spec `002-kubevirtmachine-template`, in the VM API repository under `.sdd/specs/`. The probes quoted here ran on the e2e cluster (Kubernetes v1.34.11, KubeVirt v1.10) on 2026-11-28, against throwaway objects. Nothing in §1–§15 changes until the code does.
+> **Status: proposed, not implemented.** The design is in spec `002-kubevirtmachine-template`, in the VM API repository under `.sdd/specs/`. KubeVirt source citations in this section were read at commit `f9f998835d`, which is older than v1.10. The probes quoted here ran on the e2e cluster (Kubernetes v1.34.11, KubeVirt v1.10) on 2026-11-28, against throwaway objects. Nothing in §1–§15 changes until the code does.
 
 Today `KubeVirtMachine` exposes a curated set of fields, so most of KubeVirt is unreachable (§12.1), and each new KubeVirt feature would need a new field. The proposal lets `KubeVirtMachine` carry **KubeVirt's own `VirtualMachineSpec`** as a template, and adds a rule, at the VM API contract level, for the fields both objects can set.
 
@@ -681,14 +704,14 @@ When two objects can both set a value, something has to decide which one counts.
 - **VM Operator** has a VM class alongside per-VM settings. The same question arises there, but its exact fields were not checked for this document.
 - **A native KubeVirt integration** would have it between the portable VM and the `kubevirt.io` VM's own spec.
 
-So the rule belongs in the VM API provider contract (`docs/implementing-a-provider.md` in the VM API repository), and every provider follows it:
+So the rule belongs in the VM API provider contract (`docs/implementing-a-provider.md` in the VM API repository), and providers follow it:
 
 - The portable field is authoritative for the platform paths it maps to. The provider documents those paths, **per leaf**, not per struct, so that provider-only settings next to them stay reachable.
 - A provider-resource value on an owned path is **refused**, never silently overridden or dropped:
   - rejected at admission if the conflict is visible from the provider resource alone;
   - otherwise reported as `UpToDate=False/InvalidConfiguration`, naming both fields.
 - A key or name collision in a map or list that both sides contribute to is refused in the same way.
-- Power keeps working while other changes are refused. The one exception is powering **on** when that could harm data, for example after `DiskLost`.
+- Power should keep working while other changes are refused (a "should" in the proposed contract text, not a "must"). The one exception is powering **on** when that could harm data, for example after `DiskLost`.
 
 ### 16.2 The template
 
@@ -699,7 +722,7 @@ metadata:
   name: web
   annotations: {vm-api.io/virtual-machine: web}
 spec:
-  virtualMachineTemplate:          # the same shape as CAPK's
+  virtualMachineTemplate:          # modeled on CAPK's virtualMachineTemplate (typed there; open here)
     metadata: {labels: {app: web}}
     spec:                          # a KubeVirt VirtualMachineSpec
       preference: {name: fedora}
@@ -716,11 +739,11 @@ spec:
 
 **The template's schema is left open** (`x-kubernetes-preserve-unknown-fields`). It is not a typed copy of KubeVirt's, for three reasons:
 
-- **Size.** KubeVirt's `template.spec` schema is about 133 KB per served version, and its VM CRD is 374 KB. Ours is 27.5 KB. One typed copy fits, but two served versions would exceed the 256 KiB annotation that client-side `kubectl apply` writes.
-- **Version skew.** A typed copy pins the KubeVirt version the provider was built against.
-- **Required fields.** It would also inherit `required: [template]`.
+- **Size.** KubeVirt's `VirtualMachineSpec` schema is about 161 KB per served version (`template.spec` alone is 133 KB), and its VM CRD is 374 KB. Our CRD's schema is about 12 KB. One typed copy fits, but two served versions would exceed the 256 KiB annotation that client-side `kubectl apply` writes.
+- **Version skew.** An open schema keeps the version pin out of the CRD, so an older provider's CRD never prunes a newer field. The controller keeps the template unstructured and writes the owned fields onto it, so it never needs to know a newer field; the cluster's KubeVirt validates the result.
+- **Required fields.** It would also inherit `required: [template]`, and `required: [domain]` under `template.spec`.
 
-**An open schema doesn't let typos through.** Server-side apply on a `kubevirt.io` VM rejects an unknown field (`field not declared in schema`) under every `fieldValidation` mode (`Strict`, `Warn`, `Ignore`); this was measured. The provider also decodes the template strictly before applying it, which gives a clearer message.
+**An open schema doesn't let typos through.** Server-side apply on a `kubevirt.io` VM rejects an unknown field (`field not declared in schema`) under every `fieldValidation` mode (`Strict`, `Warn`, `Ignore`); this was measured.
 
 ### 16.3 Who owns what
 
@@ -739,7 +762,7 @@ Examples (the full table is in the spec, and would move to `docs/ownership.md`):
 | `runStrategy`, `running`, `template.spec.startStrategy` | S | `powerState` |
 | `instancetype`, `dataVolumeTemplates` | S | `instanceType`, `bootDisk`, `disks` |
 | `template.spec.domain.cpu.sockets`/`cores`/`threads`, `memory.guest`, memory in `resources` | S | `instanceType` |
-| `template.spec.domain.cpu.model`, `dedicatedCpuPlacement`, `numa`, `isolateEmulatorThread`, `realtime`; `memory.hugepages` | T, with a caveat | KubeVirt's rule, which the provider does not change: when the portable VM is sized by `instanceType.name`, KubeVirt refuses any `domain.memory` field, and refuses these CPU fields if the instancetype also sets them (`pkg/instancetype/apply/cpu.go`, `memory.go`). That refusal is reported asynchronously as `InvalidConfiguration`. Sized by `resources`, they apply. |
+| `template.spec.domain.cpu.model`, `dedicatedCpuPlacement`, `numa`, `isolateEmulatorThread`, `realtime`; `memory.hugepages` | T, with a caveat | KubeVirt's rule, which the provider does not change: when the KubeVirt VM has an instancetype (from `instanceType.name`, or from the DataSource's `default-instancetype` label), KubeVirt refuses any `domain.memory` field and CPU or memory in `domain.resources`, and refuses these CPU fields if the instancetype also sets them (`pkg/instancetype/apply/cpu.go`, `memory.go`, read at KubeVirt `f9f998835d`, which is older than v1.10). An admission refusal is reported asynchronously as `InvalidConfiguration`. A conflict virt-controller finds later is not an apply error, so it shows only on the KubeVirt VM's status; surfacing it is an open item. Sized by `resources`, they apply. |
 | `template.spec.domain.firmware.bootloader`, `features.smm`, `devices.tpm` | S | `firmware` |
 | `template.spec.domain.firmware.serial`/`uuid`, `features.hyperv`/`acpi` | T | — |
 | `template.spec.networks`, `devices.interfaces`, `autoattachPodInterface` | S | `network.interfaces`, plus `KubeVirtMachine.spec.interfaces[]` |
@@ -747,7 +770,7 @@ Examples (the full table is in the spec, and would move to `docs/ownership.md`):
 | other volumes and disks (configMap, secret, containerDisk, …), `gpus`, `hostDevices`, `filesystems`, probes, `tolerations`, `affinity` | T | — |
 | VM labels whose key equals a portable `tags` key | X | `tags` |
 
-The renderer starts from the template and writes only the owned leaves on top. Today it builds the VM from scratch and replaces whole structs, such as `domain.features`. In the atomic lists, the portable items come first, in today's order, and the template's items follow. Boot order is not set, so the boot disk, which is first, boots.
+The renderer starts from the template, kept as unstructured data, and writes only the owned leaves on top. Today it builds the VM from scratch and replaces whole structs, such as `domain.features`. In `volumes` and `disks`, the portable items come first, in today's order, and the template's items follow. `networks` and `interfaces` take no template items. Template disks and interfaces may not set `bootOrder`; the provider keeps setting it as it does today (§5.1).
 
 ### 16.4 Validation and reporting
 
@@ -764,7 +787,7 @@ sequenceDiagram
     VAP-->>U: refused, with the path and the field to use instead
     Note over U,VAP: synchronous
     P->>P: re-check S rows, and check X rows against the portable VM
-    P->>API: power apply: runStrategy only
+    P->>API: power apply: runStrategy only (on create, the spec apply carries it instead)
     P->>KV: spec apply of the rendered VM
     KV-->>P: 422 or webhook denial
     P-->>U: UpToDate=False/InvalidConfiguration, with KubeVirt's message
@@ -777,7 +800,7 @@ sequenceDiagram
   - **malformed:** `volumes` given as a string made the expression error, and `failurePolicy: Fail` turned that into a refusal.
 - **The controller repeats the static checks.** That covers clusters without `config/policy` and objects admitted before the policy existed.
 - **Cross-object conflicts and KubeVirt's own validation can only be asynchronous.** The two objects change independently, so no admission check on one can see a later edit to the other. KubeVirt behaves the same way: its instancetype admitter refuses conflicts when it can resolve the instancetype, and its controller catches the rest (`pkg/instancetype/controller/vm/controller.go`).
-- **Power gets its own server-side-apply field manager,** `vm-api-provider-kubevirt-power`, which applies only `runStrategy`. The stop, pause and unpause calls move outside the blocked path too, and while `DiskLost` stands, neither a start nor an unpause is done (a conservative choice; resuming after an out-of-band PVC replacement has not been tested). A refused spec change, from the template or from the portable VM, then no longer freezes power (§13, item 10). `ForceOwnership` stays, because virt-api and virt-controller co-own `runStrategy` (F22).
+- **Power gets its own server-side-apply field manager,** `vm-api-provider-kubevirt-power`, which applies only `runStrategy`. The stop, pause and unpause calls move outside the blocked path too, and while `DiskLost` stands, neither a start nor an unpause is done (a conservative choice; resuming after an out-of-band PVC replacement has not been tested). A refused spec change, from the template or from the portable VM, then no longer freezes power (§13, item 10), except on a VM the machine does not control, which is never touched. `ForceOwnership` stays, because virt-api and virt-controller co-own `runStrategy` (F22).
 
 ### 16.5 What changes for users
 
@@ -794,6 +817,7 @@ sequenceDiagram
   | `templateAnnotations` | `virtualMachineTemplate.spec.template.metadata.annotations` |
 
   `v1alpha1` is unreleased, so they are removed, not deprecated.
+- `nodeSelector` keeps the failure-domain key reserved for `failureDomain`, and with no `preference` in the template, the DataSource's `default-preference` label still applies.
 - These fields stay, because they carry provider semantics: `instancetypeKind`, `failureDomainTopologyKey`, `runStrategy` (the "on" strategy), `interfaces[]`, `sshKeyPropagation` and `cloudInitDataSource`. `disks[]` is new.
 - `kubectl explain` cannot describe the template. KubeVirt's own `kubectl explain virtualmachines.kubevirt.io.spec` covers it on the same cluster.
 - Volumes the template adds, such as `secret` and `configMap`, are read by virt-launcher, not by the provider. That is the same trust model as creating a Pod or a KubeVirt VM in the namespace.
@@ -810,7 +834,7 @@ There are three shapes that satisfy it:
 |---|---|---|---|
 | **Native** | VM Operator; the goal for KubeVirt (§14, first row) | the platform's own VM object | its own spec |
 | **Template shim** | this provider, with §16 | a translator object that renders the platform's VM | `spec.virtualMachineTemplate`, which is the platform's own spec type |
-| **Cloud machine** | AWS, GCP | a machine object, with the controller calling the cloud API | its own spec. There is no Kubernetes VM object below it, so a template would add nothing. |
+| **Cloud machine** | AWS (prior art, F1) | a machine object, with the controller calling the cloud API | its own spec. There is no Kubernetes VM object below it, so a template would add nothing. |
 
 **Native integration is the goal for any platform that already has a Kubernetes VM object.** One resource serves two modes:
 
@@ -824,11 +848,11 @@ Linking an existing standalone VM is then adoption, with conflicts reported rath
 - a controller path that reads the portable VM;
 - the precedence rule itself.
 
-**The template shim is a transition path, and it converges on native.** The template already is KubeVirt's `VirtualMachineSpec`, and the precedence rule is the same, so moving to native means the template becomes the real VM's spec. Users keep the same fields.
+**The template shim is a transition path, and it converges on native.** The template already is KubeVirt's `VirtualMachineSpec`, and the precedence rule is the same, so moving to native means the template becomes the real VM's spec, and template content carries over unchanged. Provider-specific settings outside the template (`instancetypeKind`, `interfaces[]`, `disks[]`, the SSH and cloud-init options) would need a native home, such as annotations or fields KubeVirt adds.
 
 ### 16.7 Open items
 
 1. **The `runStrategy` hand-off from one field manager to two is unverified.** If the spec manager stops applying the field before the power manager co-owns it, server-side apply deletes it. The spec orders the hand-off by `managedFields` and requires an envtest first.
 2. **The policy's CEL cost on unbounded lists is unverified.** The open schema gives no `maxItems`. If the policy is too costly, the list rules move to the controller and become asynchronous.
-3. **KubeVirt adding a field that overlaps a portable one.** A CI test would list the leaves under the owned structs, from the vendored `kubevirt.io/api`, and fail on any it doesn't recognize. A KubeVirt bump then forces a decision.
+3. **KubeVirt adding a field that overlaps a portable one.** A CI test would list the leaves under the owned structs, from the `kubevirt.io/api` version pinned in `go.mod`, and fail on any it doesn't recognize. A KubeVirt bump then forces a decision.
 4. **Errors are asynchronous for everything except the static rows.** A GitOps sync succeeds, and the condition turns False afterwards. That is already the case for every `UnsupportedByProvider` row. A dry-run webhook could narrow the gap later, but could not close it.

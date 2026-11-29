@@ -236,15 +236,19 @@ func TestKubeVirtLagging(t *testing.T) {
 	}
 	cases := map[string]struct {
 		vm   *kubevirtv1.VirtualMachine
+		vmi  bool
 		want bool
 	}{
-		"synced, VMI started from an older generation": {vm(6, 1, 6), false},
-		"virt-controller has not synced the latest":    {vm(6, 1, 5), true},
-		"never synced":  {vm(1, 0, 0), false},
-		"fully in step": {vm(3, 3, 3), false},
+		"synced, VMI started from an older generation": {vm(6, 1, 6), true, false},
+		"virt-controller has not synced the latest":    {vm(6, 1, 5), true, true},
+		"never synced":  {vm(1, 0, 0), true, false},
+		"fully in step": {vm(3, 3, 3), true, false},
+		// Observed on KubeVirt v1.10: run, stop, then edit while stopped
+		// leaves generation 5 with desiredGeneration 4.
+		"edited while stopped": {vm(5, 4, 4), false, false},
 	}
 	for name, tc := range cases {
-		if got := kubevirtLagging(tc.vm); got != tc.want {
+		if got := kubevirtLagging(tc.vm, tc.vmi); got != tc.want {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
 	}

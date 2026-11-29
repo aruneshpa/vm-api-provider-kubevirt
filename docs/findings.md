@@ -53,7 +53,7 @@ KubeVirt always forces a stop after the grace period. A request to "fail if the 
 - **No `dataVolumeTemplates`.** Disks are standalone DataVolumes, because `dataVolumeTemplates` are deleted with the `kubevirt.io` VM.
 - **No owner reference on a disk that must survive.** A disk with `deleteOnTermination: false` carries none, so `kubectl delete --cascade=foreground` on the `KubeVirtMachine` cannot reach it. The UID annotation still marks the disk as the machine's.
 - **Removed disks are kept.** A disk removed from the spec is detached and retained. A list edit never destroys data.
-- **Pinned PVC UID.** The PVC's UID is pinned once bound. A replaced PVC, which CDI re-creates from a live DataVolume, is `DiskLost`, never silently a fresh copy of the image.
+- **Pinned PVC UID.** The PVC's UID is pinned once bound (later narrowed: pinned only once the DataVolume has `Succeeded`, F15). A replaced PVC, which CDI re-creates from a live DataVolume, is `DiskLost`, never silently a fresh copy of the image.
 
 ## F9. Hard stop ordering
 
@@ -161,9 +161,13 @@ Two things found on the live cluster shaped it:
 - **`virtctl` cannot be blocked at admission.** `virtctl start`, `stop` and `addvolume` are served by virt-api, an aggregated API server. Kube-apiserver admission sees only virt-api's resulting write, under virt-api's identity, and the provider's own hard stop takes the same path. Those edits pass and are reverted by the next reconcile, as verified with `virtctl stop`.
 - **Force ownership is still required.** After a stop, `runStrategy` is co-owned by `vm-api-provider-kubevirt` (Apply), `virt-api` (Update) and `virt-controller` (Update). Without `ForceOwnership`, the provider's next apply changing `runStrategy` would be a conflict.
 
+## F23. `desiredGeneration` stays behind while the machine is stopped
+
+Found by an adversarial fact-check of `docs/architecture.md`, and confirmed on the e2e cluster (KubeVirt v1.10). virt-controller syncs `desiredGeneration` only while a VMI exists. Running a VM, stopping it and then editing its spec left `generation=5 desiredGeneration=4`. The F20 check would therefore report `UpToDate=Pending` for as long as the machine stayed off, after any change made while it was stopped. A stopped machine takes its whole spec at the next start, so this is not lag. `kubevirtLagging` now applies only while a VMI exists. Regression case: "edited while stopped" in `TestKubeVirtLagging`.
+
 ## Real-run result
 
-On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s:
+On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s. (A ninth, the admission-policy check, was added with F22; the latest run passed all 9 in about 194 s.)
 
 - Ready with addresses
 - guest configuration over SSH
