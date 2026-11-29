@@ -4,8 +4,8 @@
 |---|---|
 | **Status** | `v1alpha1` prototype, for review. It has not been released or run in production. |
 | **Verified against** | KubeVirt v1.10.0, CDI v1.66.1, Multus v4.3.2, Kubernetes v1.34 (kind), VM API `feature/kubevirt-provider` |
-| **Provider commit** | `f9d1c41` (code); see git log for doc-only updates |
-| **Proposed changes** | §16: a KubeVirt VM template on `KubeVirtMachine`, and a portable-precedence rule for the VM API contract. Spec `002-kubevirtmachine-template`. **Not implemented.** Everything outside §16 describes the code as it is. |
+| **Provider commit** | `dbc4043` (code); see git log for doc-only updates |
+| **Proposed changes** | §16: a KubeVirt VM template on `KubeVirtMachine`, and a portable-precedence rule for the VM API contract. Spec `002-kubevirtmachine-template`. **Not implemented.** Everything not marked *Proposed* describes the code as it is. |
 | **Audience** | KubeVirt maintainers and reviewers, and anyone evaluating where this sits relative to KubeVirt |
 
 This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F22) that supports it, so it can be checked. Where something has not been verified, the document says so.
@@ -592,7 +592,7 @@ The portable API is a common denominator across vSphere, AWS, Proxmox and KubeVi
   - CPU models and features (except through an instancetype or preference);
   - a NUMA topology.
 
-**Proposed (§16):** a KubeVirt VM template on `KubeVirtMachine` would make most of the "not reachable" list reachable: containerDisk, configMap and similar volumes, virtiofs, CPU model and pinning, NUMA, hugepages, GPUs and host devices without an instancetype, and watchdogs and other devices. Three things would stay out of reach. NIC kinds other than Masquerade and Bridge, and a second pod-network interface, would stay unreachable because NICs remain portable-owned. CD-ROM and LUN disks would stay unreachable because they need PVC-backed volumes, which also remain portable-owned.
+**Proposed (§16):** a KubeVirt VM template on `KubeVirtMachine` would make most of the "not reachable" list reachable: containerDisk, configMap and similar volumes, virtiofs, CPU model and pinning, NUMA, hugepages, GPUs and host devices without an instancetype, and watchdogs and other devices. Three things would stay out of reach. NIC kinds other than Masquerade and Bridge, and a second pod-network interface, would stay unreachable because NICs remain portable-owned. A CD-ROM backed by a containerDisk would become reachable, but LUN disks and anything else that needs a PVC-backed volume would not, because PVC and DataVolume volumes stay portable-owned.
 
 ### 12.2 What keeps working on the `kubevirt.io` VM directly
 
@@ -628,7 +628,11 @@ These are listed so that reviewers do not have to find them.
    - The provider object stays local and the provider writes to a remote KubeVirt cluster, using a kubeconfig the provider holds. That keeps the core unchanged.
    - The contract gains a cross-cluster reference, which the core would need a client for.
 10. **A blocking issue also freezes power.** `Unauthorized`, `InvalidConfiguration`, `ReferenceNotFound`, `NameConflict` and `DiskLost` skip the whole apply of the KubeVirt VM (`controller.go`, the `if !blocked` block). `runStrategy` is part of that apply, and the stop, pause and unpause calls (`powerBeforeApply`, `powerAfterApply`) are inside the same block. On an existing VM, a refused portable setting therefore also stops `powerState` changes from taking effect, for example a static prefix that contradicts the network. F21 narrowed which disk and Secret conflicts block, but did not separate power. §16.4 proposes a separate apply for power.
-11. **The rule for overlapping settings is the provider's own, not the contract's.** Today there is one overlap: `KubeVirtMachine.spec.nodeSelector` against the portable `failureDomain`. The provider refuses a disagreement with `InvalidConfiguration` (`intent.go`) rather than letting either side win. The VM API contract says nothing about such overlaps, so another provider could resolve them differently. §16.1 proposes a contract rule.
+11. **The rule for overlapping settings is the provider's own, not the contract's.** There are two overlaps today, both refused rather than resolved silently:
+    - `KubeVirtMachine.spec.nodeSelector` against the portable `failureDomain`. A disagreement is reported as `InvalidConfiguration` (`intent.go`).
+    - Portable `tags` against the provider's own labels. Tag keys starting with `kubevirt.io/` or `vm-api.io/`, or containing `.kubevirt.vm-api.io/`, are not applied, and are reported as `UnsupportedByProvider`.
+
+    The VM API contract says nothing about such overlaps, so another provider could resolve them differently. §16.1 proposes a contract rule.
 
 ## 14. Design alternatives considered
 
@@ -650,13 +654,16 @@ make e2e         # 9 scenarios against a real guest
 hack/demo.sh     # the narrated walkthrough recorded in docs/demo/
 ```
 
-The behaviors marked **live** in this document were checked on the e2e cluster at commit `c15ef97`, before the F21 fixes, which do not touch those paths:
-- the atomic-list revert, before the admission policy existed;
-- the admission policy: a direct spec edit and a label removal are refused, other metadata edits are allowed, and `virtctl stop` passes and is reverted;
-- the co-ownership of `runStrategy` by virt-api and virt-controller after a stop;
-- the preserved non-owned field;
-- the day-2 disk with `RestartRequired`, attached after a power cycle;
-- the `vm` short-name warning.
+The behaviors marked **live** in this document were checked on the e2e cluster at two commits:
+
+- At `c15ef97`, before the F21 fixes, which do not touch these paths:
+  - the atomic-list revert, before the admission policy existed;
+  - the preserved non-owned field;
+  - the day-2 disk with `RestartRequired`, attached after a power cycle;
+  - the `vm` short-name warning.
+- At `dbc4043`:
+  - the admission policy: a direct spec edit and a label removal are refused, other metadata edits are allowed, and `virtctl stop` passes and is reverted;
+  - the co-ownership of `runStrategy` by virt-api and virt-controller after a stop.
 
 `docs/findings.md` records every place where a real run changed the design.
 
@@ -671,7 +678,7 @@ Today `KubeVirtMachine` exposes a curated set of fields, so most of KubeVirt is 
 When two objects can both set a value, something has to decide which one counts. This is not a shim problem:
 
 - **KubeVirt** has it between `spec.instancetype` and `domain.cpu`/`memory`. It refuses the combination with `"VM field(s) %s conflicts with selected instance type"` (`pkg/instancetype/conflict/conflicts.go`).
-- **VM Operator** has it between a VM class and per-VM settings.
+- **VM Operator** has a VM class alongside per-VM settings. The same question arises there, but its exact fields were not checked for this document.
 - **A native KubeVirt integration** would have it between the portable VM and the `kubevirt.io` VM's own spec.
 
 So the rule belongs in the VM API provider contract (`docs/implementing-a-provider.md` in the VM API repository), and every provider follows it:
@@ -699,7 +706,7 @@ spec:
       template:
         spec:
           domain:
-            cpu: {model: host-model, dedicatedCpuPlacement: true}   # cores, sockets, threads: portable
+            cpu: {model: host-model, dedicatedCpuPlacement: true}   # cores, sockets, threads: portable. Sized by resources, not by a named instancetype (§16.3)
             devices:
               disks: [{name: cfg, disk: {bus: virtio}}]
           volumes: [{name: cfg, configMap: {name: web-config}}]
@@ -732,7 +739,7 @@ Examples (the full table is in the spec, and would move to `docs/ownership.md`):
 | `runStrategy`, `running`, `template.spec.startStrategy` | S | `powerState` |
 | `instancetype`, `dataVolumeTemplates` | S | `instanceType`, `bootDisk`, `disks` |
 | `template.spec.domain.cpu.sockets`/`cores`/`threads`, `memory.guest`, memory in `resources` | S | `instanceType` |
-| `template.spec.domain.cpu.model`, `dedicatedCpuPlacement`, `numa`; `memory.hugepages` | T | — |
+| `template.spec.domain.cpu.model`, `dedicatedCpuPlacement`, `numa`, `isolateEmulatorThread`, `realtime`; `memory.hugepages` | T, with a caveat | KubeVirt's rule, which the provider does not change: when the portable VM is sized by `instanceType.name`, KubeVirt refuses any `domain.memory` field, and refuses these CPU fields if the instancetype also sets them (`pkg/instancetype/apply/cpu.go`, `memory.go`). That refusal is reported asynchronously as `InvalidConfiguration`. Sized by `resources`, they apply. |
 | `template.spec.domain.firmware.bootloader`, `features.smm`, `devices.tpm` | S | `firmware` |
 | `template.spec.domain.firmware.serial`/`uuid`, `features.hyperv`/`acpi` | T | — |
 | `template.spec.networks`, `devices.interfaces`, `autoattachPodInterface` | S | `network.interfaces`, plus `KubeVirtMachine.spec.interfaces[]` |
@@ -770,7 +777,7 @@ sequenceDiagram
   - **malformed:** `volumes` given as a string made the expression error, and `failurePolicy: Fail` turned that into a refusal.
 - **The controller repeats the static checks.** That covers clusters without `config/policy` and objects admitted before the policy existed.
 - **Cross-object conflicts and KubeVirt's own validation can only be asynchronous.** The two objects change independently, so no admission check on one can see a later edit to the other. KubeVirt behaves the same way: its instancetype admitter refuses conflicts when it can resolve the instancetype, and its controller catches the rest (`pkg/instancetype/controller/vm/controller.go`).
-- **Power gets its own server-side-apply field manager,** `vm-api-provider-kubevirt-power`, which applies only `runStrategy`. The stop, pause and unpause calls move outside the blocked path too. A refused spec change, from the template or from the portable VM, then no longer freezes power (§13, item 10). `ForceOwnership` stays, because virt-api and virt-controller co-own `runStrategy` (F22).
+- **Power gets its own server-side-apply field manager,** `vm-api-provider-kubevirt-power`, which applies only `runStrategy`. The stop, pause and unpause calls move outside the blocked path too, and while `DiskLost` stands, neither a start nor an unpause is done (a conservative choice; resuming after an out-of-band PVC replacement has not been tested). A refused spec change, from the template or from the portable VM, then no longer freezes power (§13, item 10). `ForceOwnership` stays, because virt-api and virt-controller co-own `runStrategy` (F22).
 
 ### 16.5 What changes for users
 
