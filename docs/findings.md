@@ -167,7 +167,7 @@ Found by an adversarial fact-check of `docs/architecture.md`, and confirmed on t
 
 ## Real-run result
 
-On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s. (A ninth, the admission-policy check, was added with F22; the latest run passed all 9 in about 194 s.)
+On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s. (A ninth, the admission-policy check, was added with F22; the latest run, at `3c9e3b1` on 2026-11-29, passed all 9 in 206 s.)
 
 - Ready with addresses
 - guest configuration over SSH

@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | `v1alpha1` prototype, for review. It has not been released or run in production. |
 | **Verified against** | KubeVirt v1.10.0, CDI v1.66.1, Multus v4.3.2, Kubernetes v1.34 (kind), VM API `feature/kubevirt-provider` |
-| **Provider commit** | `dbc4043` (code); see git log for doc-only updates |
+| **Provider commit** | `3c9e3b1` (code); see git log for doc-only updates. `make e2e` passed all 9 scenarios at this commit on 2026-11-29. |
 | **Proposed changes** | §16: a KubeVirt VM template on `KubeVirtMachine`, and a portable-precedence rule for the VM API contract. Spec `002-kubevirtmachine-template`. **Not implemented.** Everything not marked *Proposed* describes the code as it is. |
 | **Audience** | KubeVirt maintainers and reviewers, and anyone evaluating where this sits relative to KubeVirt |
 
@@ -677,9 +677,9 @@ make e2e         # 9 scenarios against a real guest
 hack/demo.sh     # the narrated walkthrough recorded in docs/demo/
 ```
 
-The behaviors marked **live** in this document were checked on the e2e cluster at two commits:
+`make e2e` (9 scenarios) last passed at `3c9e3b1`, on 2026-11-29, in 206 s. The behaviors marked **live** in this document were checked by hand on the e2e cluster at two earlier commits:
 
-- At `c15ef97`, before the F21 fixes, which do not touch these paths:
+- At `c15ef97`, before the F21 fixes. These were not repeated afterwards, and F21 rewrote the attach loop that the day-2-disk check exercised:
   - the atomic-list revert, before the admission policy existed;
   - the preserved non-owned field;
   - the day-2 disk with `RestartRequired`, attached after a power cycle;
