@@ -165,6 +165,16 @@ Two things found on the live cluster shaped it:
 
 Found by an adversarial fact-check of `docs/architecture.md`, and confirmed on the e2e cluster (KubeVirt v1.10). virt-controller syncs `desiredGeneration` only while a VMI exists. Running a VM, stopping it and then editing its spec left `generation=5 desiredGeneration=4`. The F20 check would therefore report `UpToDate=Pending` for as long as the machine stayed off, after any change made while it was stopped. A stopped machine takes its whole spec at the next start, so this is not lag. `kubevirtLagging` now applies only while a VMI exists. Regression case: "edited while stopped" in `TestKubeVirtLagging`.
 
+## F24. Long names and quota refusals
+
+Found by the 2026-11-29 design review (architecture §13.1, R9 and R12).
+
+- **Long names.** Object names may be 253 characters, but the provider wrote the `KubeVirtMachine` and portable VM names raw as label values, which are limited to 63. Every apply failed with `InvalidConfiguration`.
+  - The `KubeVirtMachine` CRD now refuses a name longer than 63 characters. Its label is used to map child events back to the machine, so it cannot be hashed.
+  - A longer portable VM name is written as a prefix plus a hash (`naming.go:labelValue`).
+  - Regression tests: `TestLongNames` (envtest, which fails without the fix) and `TestLabelValue`.
+- **Quota refusals.** ResourceQuota admission refuses with 403, which was classified as `Unauthorized`, a blocking reason. `exceeded quota` is now `WaitingForCapacity`: retried, and non-blocking, except for a derived Secret, which still blocks the apply. `failed quota` (requests or limits missing) is `InvalidConfiguration`. Regression test: `TestClassify`. The Secret case has no test, because envtest does not compute quota usage.
+
 ## Real-run result
 
 On 2026-11-20, `make e2e` ran on kind with Podman (rootful, 5 CPUs, 7.5 GiB) on an M1 Pro, with KubeVirt v1.10.0 in emulation, CDI v1.66.1, Multus v4.3.2, and a Fedora 44 arm64 guest. All 8 scenarios passed in 170 s. (A ninth, the admission-policy check, was added with F22; the latest run, at `3c9e3b1` on 2026-11-29, passed all 9 in 206 s.)

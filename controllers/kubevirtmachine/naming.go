@@ -104,6 +104,19 @@ func sshSecretName(vmName, uid string) string {
 	return withSuffix(vmName, "-ssh", uid)
 }
 
+// labelValue makes s usable as a label value. Kubernetes object names may be
+// up to 253 characters, label values only 63. A longer name keeps a readable
+// prefix and gains a hash of the whole name, so distinct names stay distinct.
+// Nothing maps such a value back to a name: it is for selection and display.
+// The KubeVirtMachine's own name needs no hashing, because its CRD limits it
+// to 63 characters, which keeps the machine label usable by the watches.
+func labelValue(s string) string {
+	if len(s) <= maxLabel {
+		return s
+	}
+	return strings.TrimRight(s[:maxLabel-6], "-.") + "-" + hash5(s)
+}
+
 // kubevirtIfaceName is the KubeVirt interface and network name for a portable
 // interface.
 func kubevirtIfaceName(portable string) string {

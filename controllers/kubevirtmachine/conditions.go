@@ -77,6 +77,7 @@ var upToDatePrecedence = []reason{
 	reasonNameConflict,
 	reasonUnsupportedByProvider,
 	reasonInvalidPowerTransition,
+	reasonWaitingForCapacity,
 	reasonRequiresPowerOff,
 	reasonDiskProvisioning,
 	reasonResizing,
@@ -104,6 +105,16 @@ type issues []issue
 
 func (is *issues) add(r reason, format string, args ...any) {
 	*is = append(*is, issue{Reason: r, Message: fmt.Sprintf(format, args...)})
+}
+
+// has reports whether any issue has reason r.
+func (is issues) has(r reason) bool {
+	for _, i := range is {
+		if i.Reason == r {
+			return true
+		}
+	}
+	return false
 }
 
 // blockingIssue returns the most important blocking issue, if any.

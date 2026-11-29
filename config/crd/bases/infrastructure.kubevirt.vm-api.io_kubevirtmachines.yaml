@@ -434,6 +434,10 @@ spec:
                 type: string
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: 'a KubeVirtMachine name must be at most 63 characters: it is written
+            as a label value on every child object'
+          rule: size(self.metadata.name) <= 63
     served: true
     storage: true
     subresources:

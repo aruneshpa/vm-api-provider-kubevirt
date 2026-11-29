@@ -304,8 +304,11 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, m *kvmv1.KubeVirtMachi
 		}
 		// A derived Secret name taken by someone else blocks too: the VM
 		// would otherwise reference a Secret this machine does not control.
-		// Only the Secrets' own issues count here; a day-2 disk's do not.
+		// Only the Secrets' own issues count here; a day-2 disk's do not. A
+		// Secret refused by quota blocks too, so the VM never names a Secret
+		// that does not exist.
 		_, blocked = is[before:].blockingIssue()
+		blocked = blocked || is[before:].has(reasonWaitingForCapacity)
 	}
 	if !blocked {
 		fw := r.firmwareToRender(in, m, vm, &is)
@@ -537,15 +540,24 @@ func (r *Reconciler) applyVM(ctx context.Context, m *kvmv1.KubeVirtMachine, desi
 
 // classify maps an API error to a reason. An empty reason means transient:
 // return the error and let controller-runtime retry with backoff. Webhook
-// denials and RBAC refusals both arrive as 403 with no structured field to
-// tell them apart; a webhook denial's message starts with the webhook's name.
+// denials, ResourceQuota refusals and RBAC refusals all arrive as 403 with no
+// structured field to tell them apart, so the message decides.
 func classify(err error) (reason, bool) {
 	switch {
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
 		return reasonInvalidConfiguration, true
 	case apierrors.IsForbidden(err):
-		if strings.Contains(err.Error(), `admission webhook "`) {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, `admission webhook "`):
 			return reasonInvalidConfiguration, true
+		// ResourceQuota admission refuses with 403 too. "exceeded quota" is
+		// capacity, and may pass on retry; "failed quota" means the quota
+		// needs requests or limits the object does not set.
+		case strings.Contains(msg, "exceeded quota:"):
+			return reasonWaitingForCapacity, false
+		case strings.Contains(msg, "failed quota:"):
+			return reasonInvalidConfiguration, false
 		}
 		return reasonUnauthorized, false
 	case apierrors.IsNotFound(err):

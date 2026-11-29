@@ -368,6 +368,7 @@ type KubeVirtMachineStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=kvm,categories=vm-api
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="a KubeVirtMachine name must be at most 63 characters: it is written as a label value on every child object"
 // +kubebuilder:metadata:labels="vm-api.io/v1alpha1=v1alpha1"
 // +kubebuilder:printcolumn:name="VM",type=string,JSONPath=`.metadata.annotations.vm-api\.io/virtual-machine`
 // +kubebuilder:printcolumn:name="Power",type=string,JSONPath=`.status.powerState`

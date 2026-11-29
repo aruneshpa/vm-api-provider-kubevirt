@@ -8,7 +8,7 @@
 | **Proposed changes** | §16: a KubeVirt VM template on `KubeVirtMachine`, and a portable-precedence rule for the VM API contract. Spec `002-kubevirtmachine-template`. **Not implemented.** Everything not marked *Proposed* describes the code as it is. |
 | **Audience** | KubeVirt maintainers and reviewers, and anyone evaluating where this sits relative to KubeVirt |
 
-This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F23) that supports it, so it can be checked. Where something has not been verified, the document says so.
+This document describes what the provider does and how it does it. It also lists what the provider does not do, and how far each claim has been tested. Every non-obvious claim names the function or the finding (`docs/findings.md`, F1–F24) that supports it, so it can be checked. Where something has not been verified, the document says so.
 
 ## 1. Summary
 
@@ -446,7 +446,7 @@ Decisions use the VMI's phase and conditions. The VM's `printableStatus` is used
 
 `UpToDate=True/Applied` means that nothing is outstanding. Otherwise the reason is the most important issue, in this order:
 
-`Unauthorized` > `InvalidConfiguration` > `ReferenceNotFound` > `NameConflict` > `UnsupportedByProvider` > `InvalidPowerTransition` > `RequiresPowerOff` > `DiskProvisioning` > `Resizing` > `Modifying` > `Pending`
+`Unauthorized` > `InvalidConfiguration` > `ReferenceNotFound` > `NameConflict` > `UnsupportedByProvider` > `InvalidPowerTransition` > `WaitingForCapacity` > `RequiresPowerOff` > `DiskProvisioning` > `Resizing` > `Modifying` > `Pending`
 
 The message lists **every** issue, most important first, separated by `; ` and capped at 2000 characters (F19). It is not "first item and N more", because a count would hide the gap a user is looking for.
 
@@ -460,6 +460,7 @@ Before the machine has been compared with the portable object, the condition is 
 
 How the outstanding issues are detected:
 - `RequiresPowerOff` comes from the VM's `RestartRequired=True` condition, with KubeVirt's message appended.
+- `WaitingForCapacity` in `UpToDate` comes from a ResourceQuota refusal (`exceeded quota`) of a child create or patch. It is retried and does not block the machine, except for a derived Secret, which blocks the apply so the VM never names a Secret that does not exist (F24). A quota that demands requests or limits the object does not set (`failed quota`) is `InvalidConfiguration`.
 - `Pending` means `status.desiredGeneration < metadata.generation` on the VM while a VMI exists: virt-controller has not synced the latest change yet. With no VMI, KubeVirt does not sync generations at all, and a stopped machine takes its whole spec at the next start, so nothing is pending (F23). `observedGeneration` is deliberately not used. In KubeVirt it is the generation the running VMI was started from, and it stays behind after any change that needs a restart (F20).
 
 ## 9. Field mapping and support
@@ -637,7 +638,7 @@ These are listed so that reviewers do not have to find them.
 
 ### 13.1 Open findings from the design review (2026-11-29)
 
-An adversarial review of both repositories found these. None is fixed yet. R1–R4 are scheduled as a follow-up; R1 and R2 need a VM API contract and core change, so they will get their own spec. **Confirmed** means it was checked against the code; **plausible** means it follows from KubeVirt or Kubernetes semantics but was not reproduced. Several assume tenants can write `vm-api.io` VMs and `KubeVirtMachines` but not `kubevirt.io` VMs or Secrets, which is the model the admission policy implies. Where tenants hold both, the security impact is lower.
+An adversarial review of both repositories found these. R9 and R12 are fixed; the rest are open. R1–R4 are scheduled as a follow-up; R1 and R2 need a VM API contract and core change, so they will get their own spec. **Confirmed** means it was checked against the code; **plausible** means it follows from KubeVirt or Kubernetes semantics but was not reproduced. Several assume tenants can write `vm-api.io` VMs and `KubeVirtMachines` but not `kubevirt.io` VMs or Secrets, which is the model the admission policy implies. Where tenants hold both, the security impact is lower.
 
 | # | Severity | Finding | Status |
 |---|---|---|---|
@@ -649,10 +650,10 @@ An adversarial review of both repositories found these. None is fixed yet. R1–
 | R6 | Medium | **`DiskLost` does not stop KubeVirt from booting the replaced disk.** It only skips the apply. Under `runStrategy: Always`, virt-controller restarts the VMI by itself after a crash or eviction. Fix: actively apply `Halted` on `DiskLost`. | Plausible |
 | R7 | Medium | **Durable decisions live only in status:** the PVC pin, `firstBootTime`, `effectiveFirmware` and the rejected-inputs hash. A backup restore or a GitOps re-create loses them, so a replaced PVC would be accepted. | Confirmed |
 | R8 | Medium | **Retained disks are re-adopted by name and fingerprint only** (§13 item 7). All blank disks on one StorageClass share a fingerprint, so a new machine with the same name and a blank disk of the same name attaches the old machine's data. Fix: require an explicit opt-in. | Confirmed |
-| R9 | Medium | **Names longer than 63 characters break the machine.** They are written raw as label values (`render.go:childLabels`), so every apply fails with `InvalidConfiguration`. Fix: hash long label values, or limit the name length in the CRDs. | Confirmed |
+| R9 | Medium | **Names longer than 63 characters break the machine.** They are written raw as label values (`render.go:childLabels`), so every apply fails with `InvalidConfiguration`. Fix: hash long label values, or limit the name length in the CRDs. | **Fixed** (F24): the CRD limits a `KubeVirtMachine` name to 63 characters, and a longer portable VM name is hashed into its label. |
 | R10 | Medium | **The admission policy covers only UPDATE.** A user with `kubevirt.io` rights can delete the derived VM and quickly create one with an owner reference to the machine and extra fields. The provider adopts it, and server-side apply keeps fields it never set. Separately, a `virtctl` memory-dump or persistent hotplug volume is removed by the next apply, because `volumes` is atomic. | Plausible |
 | R11 | Medium | **The cloud-init Secret is read with the provider's identity.** A user who can create a `vm-api.io` VM but cannot read Secrets can name any Secret in the namespace and read it from inside the guest. Either check the requester's access, or document that creating a VM implies Secret read. | Confirmed |
-| R12 | Low | **A ResourceQuota refusal is classified as `Unauthorized`** (`controller.go:classify`, any 403 that is not a webhook denial), and it blocks. | Confirmed |
+| R12 | Low | **A ResourceQuota refusal is classified as `Unauthorized`** (`controller.go:classify`, any 403 that is not a webhook denial), and it blocks. | **Fixed** (F24): quota refusals are `WaitingForCapacity` or `InvalidConfiguration`. |
 | R13 | Low | **Other findings:**<ul><li>The policy hard-codes the `kubevirt` namespace. On other installs it denies virt-controller's own spec writes, such as start-paused and hotplug.</li><li>The standalone core's RBAC markers lack `virtualmachines/finalizers`, which OwnerReferencesPermissionEnforcement (on by default in OpenShift) requires for `blockOwnerDeletion`.</li><li>Every reconcile sends a server-side apply, with no change predicate.</li><li>A permanent `UpToDate=False` means a 30 s poll forever.</li><li>`templateAnnotations` passes straight through to the virt-launcher pod. Whether a Multus annotation there can widen network attachments was not checked.</li></ul> | Mixed |
 
 Spec 002 was also reviewed; its corrections are in the spec itself.

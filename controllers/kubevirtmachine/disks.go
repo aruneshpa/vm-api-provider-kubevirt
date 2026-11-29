@@ -196,7 +196,7 @@ func (r *Reconciler) adoptOrConflict(ctx context.Context, in *intent, m *kvmv1.K
 	}
 	delete(dv.Labels, kvmv1.LabelRetainedFrom)
 	dv.Labels[kvmv1.LabelMachine] = m.Name
-	dv.Labels[kvmv1.LabelVirtualMachine] = in.PortableName
+	dv.Labels[kvmv1.LabelVirtualMachine] = labelValue(in.PortableName)
 	dv.Annotations[kvmv1.AnnotationMachineUID] = string(m.UID)
 	setOwnedBy(dv, m, d.DeleteOnTermination)
 

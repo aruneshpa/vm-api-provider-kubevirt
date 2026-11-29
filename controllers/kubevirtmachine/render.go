@@ -54,7 +54,7 @@ type renderInputs struct {
 func childLabels(in *intent) map[string]string {
 	return map[string]string{
 		kvmv1.LabelMachine:        in.MachineName,
-		kvmv1.LabelVirtualMachine: in.PortableName,
+		kvmv1.LabelVirtualMachine: labelValue(in.PortableName),
 	}
 }
 

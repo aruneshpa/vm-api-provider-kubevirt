@@ -504,3 +504,41 @@ func TestDayTwoRefusalsDoNotFreezePower(t *testing.T) {
 		}
 	}).Should(Succeed())
 }
+
+// TestLongNames covers names longer than a label value may be (R9): the
+// KubeVirtMachine's own name is refused at admission, and a long portable VM
+// name is hashed into its label, so its children are still created.
+func TestLongNames(t *testing.T) {
+	f := newFixture(t)
+	ensureCluster(f.g)
+	ctx := context.Background()
+
+	long := f.machine(strings.Repeat("m", 64), true)
+	err := k8s.Create(ctx, long)
+	f.g.Expect(err).To(HaveOccurred())
+	f.g.Expect(err.Error()).To(ContainSubstring("at most 63 characters"))
+
+	portable := "web-" + strings.Repeat("x", 120)
+	vm := f.vm(portable, func(s *vmapi.VirtualMachineSpec) { s.InfrastructureRef.Name = "lm" })
+	m := f.machine("lm", false)
+	m.Annotations = map[string]string{kvmv1.AnnotationVirtualMachine: portable}
+	f.create(vm, m)
+
+	kv := &kubevirtv1.VirtualMachine{}
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(k8s.Get(ctx, f.key("lm"), kv)).To(Succeed())
+	}).Should(Succeed())
+	got := kv.Labels[kvmv1.LabelVirtualMachine]
+	f.g.Expect(len(got)).To(BeNumerically("<=", 63))
+	f.g.Expect(got).To(HavePrefix("web-xxx"))
+	f.g.Expect(kv.Labels[kvmv1.LabelMachine]).To(Equal("lm"))
+
+	dvs := &cdiv1.DataVolumeList{}
+	f.g.Eventually(func(g Gomega) {
+		g.Expect(k8s.List(ctx, dvs, client.InNamespace(f.ns), client.MatchingLabels{kvmv1.LabelMachine: "lm"})).To(Succeed())
+		g.Expect(dvs.Items).To(HaveLen(3))
+	}).Should(Succeed())
+	for _, dv := range dvs.Items {
+		f.g.Expect(dv.Labels[kvmv1.LabelVirtualMachine]).To(Equal(got))
+	}
+}

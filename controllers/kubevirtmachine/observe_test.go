@@ -208,8 +208,10 @@ func TestClassify(t *testing.T) {
 		reason  reason
 		invalid bool
 	}{
-		"webhook denial": {forbidden(`admission webhook "virtualmachine-validator.kubevirt.io" denied the request: bad`), reasonInvalidConfiguration, true},
-		"rbac":           {forbidden(`virtualmachines.kubevirt.io is forbidden: User "x" cannot create`), reasonUnauthorized, false},
+		"webhook denial":       {forbidden(`admission webhook "virtualmachine-validator.kubevirt.io" denied the request: bad`), reasonInvalidConfiguration, true},
+		"rbac":                 {forbidden(`virtualmachines.kubevirt.io is forbidden: User "x" cannot create`), reasonUnauthorized, false},
+		"quota exceeded":       {forbidden(`exceeded quota: storage, requested: requests.storage=10Gi, used: requests.storage=95Gi, limited: requests.storage=100Gi`), reasonWaitingForCapacity, false},
+		"quota needs requests": {forbidden(`failed quota: compute: must specify limits.memory`), reasonInvalidConfiguration, false},
 	}
 	for name, tc := range cases {
 		r, inv := classify(tc.err)

@@ -75,6 +75,8 @@ Every field is optional, and the controller never writes them.
 - **Getting there:** `Provisioning`, `Starting`, `Stopping`, `Resuming`.
 - **Running, but not usable:** `NotReady`, `PausedIOError`.
 - **Platform problems:** `WaitingForCapacity`, `StorageNotReady`, `ProviderError`, `GuestShutdown`.
+
+A ResourceQuota that refuses a disk, Secret or resize is reported in `UpToDate` as `WaitingForCapacity` and retried. A `KubeVirtMachine` name may be at most 63 characters, because it is written as a label value on every child object. The `vm-api.io` VM's name may be longer: its label value on the children is then shortened, keeping a prefix and adding a hash.
 - **Blocking issues:** `DiskLost`, and the blocking reasons above, such as `ReferenceNotFound` and `NameConflict`.
 
 ## Retained disks

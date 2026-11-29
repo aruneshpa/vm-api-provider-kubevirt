@@ -8,6 +8,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const uid = "11111111-2222-3333-4444-555555555555"
@@ -64,5 +66,32 @@ func TestDeterministicMAC(t *testing.T) {
 	a, b := deterministicMAC(uid, "eth0"), deterministicMAC(uid, "eth1")
 	if a == b || a != deterministicMAC(uid, "eth0") || !strings.HasPrefix(a, "02:") {
 		t.Fatalf("MACs must be stable, distinct and locally administered: %s %s", a, b)
+	}
+}
+
+func TestLabelValue(t *testing.T) {
+	short := "web"
+	if got := labelValue(short); got != short {
+		t.Fatalf("a short name must pass through: got %q", got)
+	}
+	exact := strings.Repeat("a", 63)
+	if got := labelValue(exact); got != exact {
+		t.Fatalf("a 63-character name must pass through: got %q", got)
+	}
+	// Names that differ only after the cut must still differ, and a cut that
+	// lands on '-' or '.' must not leave it at the end.
+	a := strings.Repeat("a", 56) + "-.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
+	b := strings.Repeat("a", 56) + "-.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+	la, lb := labelValue(a), labelValue(b)
+	for _, l := range []string{la, lb} {
+		if errs := validation.IsValidLabelValue(l); len(errs) > 0 {
+			t.Fatalf("%q is not a valid label value: %v", l, errs)
+		}
+	}
+	if la == lb {
+		t.Fatalf("distinct long names collided: %q", la)
+	}
+	if labelValue(a) != la {
+		t.Fatal("labelValue must be deterministic")
 	}
 }
