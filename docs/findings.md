@@ -8,7 +8,7 @@ Verified against KubeVirt v1.10.0, CDI v1.66.1, Kubernetes v1.34 (kind), and the
 
 The VM API core watched only `VirtualMachine`, and it stopped polling once the provider reported ready with an address. After that point, a power-off finishing or an address changing never reached the portable object until a full resync. The Proxmox provider worked around this with a "nudge" annotation.
 
-This provider needs no workaround. The core now adds a metadata-only watch on each provider kind it adopts, and maps events through its owner reference. The core still imports no provider types. That is VM API commit `3beff36`, and its envtest fails before the fix and passes after it. The e2e power transitions are asserted on the portable object, with no edits to it.
+This provider needs no workaround. The core now adds a metadata-only watch on each provider kind it adopts, and maps events through its owner reference. The core still imports no provider types. That is VM API commit `6135a9e`, and its envtest fails before the fix and passes after it. The e2e power transitions are asserted on the portable object, with no edits to it.
 
 ## F2. A mistyped `infrastructureRef` was destructive (fixed in the core)
 
