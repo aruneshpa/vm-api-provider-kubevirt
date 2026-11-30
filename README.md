@@ -28,10 +28,24 @@ The demo is a real recording on a laptop: kind on Podman, KubeVirt in emulation,
 
 ## How it works
 
-```text
-vm-api.io VirtualMachine ──infrastructureRef──▶ KubeVirtMachine ──owns──▶ kubevirt.io VirtualMachine ──▶ VMI
-        ▲  ◀──── annotation vm-api.io/virtual-machine ────┘         ├──▶ DataVolume ×N ──▶ PVC ×N
-        └── core mirrors KubeVirtMachine.status ◀────────────────────┘──▶ Secrets: <vm>-cloudinit, <vm>-ssh
+```mermaid
+flowchart LR
+    VM["vm-api.io VirtualMachine"]
+    KVM["KubeVirtMachine"]
+    KVVM["kubevirt.io VirtualMachine"]
+    VMI["VirtualMachineInstance"]
+    DV["DataVolume ×N"]
+    PVC["PVC ×N"]
+    SEC["Secrets: &lt;vm&gt;-cloudinit, &lt;vm&gt;-ssh"]
+
+    VM -- "spec.infrastructureRef" --> KVM
+    KVM -- "annotation vm-api.io/virtual-machine" --> VM
+    KVM -. "core mirrors status" .-> VM
+    KVM -- owns --> KVVM
+    KVM -- owns --> DV
+    KVM -- owns --> SEC
+    KVVM --> VMI
+    DV --> PVC
 ```
 
 - **Two-sided link.** You create the portable VM and an empty `KubeVirtMachine`, and each must name the other:
